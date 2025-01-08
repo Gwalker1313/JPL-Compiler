@@ -3,4 +3,5 @@ jplc
 jplc-linux
 rt
 grader
+examples/gradient.jpl
 a.out
