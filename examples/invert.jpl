@@ -4,4 +4,4 @@ fn invert(p : rgba) : rgba {
 
 read image "sample.png" to sample[h,w]
 time let inverted_image = array[i : h, j : w] invert(sample[i, j])
-write image inverted_image to "inverted-sample.png"
+write image inverted_image to "sample-inverted.png"

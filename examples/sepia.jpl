@@ -1,0 +1,12 @@
+fn sepia(img[H, W]: rgba[,]) : rgba[,] {
+    return array[i : H, j: W] rgba { \
+        0.393 * img[i,j].r + 0.769 * img[i,j].g + 0.189 * img[i,j].b, \
+        0.349 * img[i,j].r + 0.686 * img[i,j].g + 0.168 * img[i,j].b, \
+        0.272 * img[i,j].r + 0.534 * img[i,j].g + 0.131 * img[i,j].b, \
+        1.0 \
+    }
+}
+
+read image "sample.png" to sample[h,w]
+time let sepia_image = sepia(sample)
+write image sepia_image to "sample-sepia.png"

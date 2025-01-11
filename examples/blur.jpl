@@ -1,0 +1,24 @@
+/* Retrieves a 3x3 grid of the surrounding pixels and shifts pixel left by one to iterate from left to right in surrounding checks*/
+fn get_pixel_grid(img[H, W] : rgba[,], i : int, j : int): rgba[,]{
+    return array[x: 3, y: 3] \
+    if (i - 1 + x >= 0 && i - 1 + x <= H - 1 && j - 1 + y >= 0 && j - 1 + y <= W - 1) \
+    then img[i - 1 + x, j - 1 + y] \
+    else rgba {0.0, 0.0, 0.0, 0.0}
+}
+
+fn average_array(img[H, W] : rgba[,]) :rgba {
+    let red_avg = sum[i : H, j : W] if (img[i, j].a > 0.0) then img[i, j].r else 0.0
+    let green_avg = sum[i : H, j : W] if (img[i, j].a > 0.0) then img[i, j].g else 0.0
+    let blue_avg = sum[i : H, j : W] if (img[i, j].a > 0.0) then img[i, j].b else 0.0
+    let total_pixels = sum[i : H, j : W] if (img[i, j].a > 0.0) then 1.0 else 0.0
+
+    return rgba {red_avg / total_pixels, green_avg / total_pixels, blue_avg / total_pixels, 1.0}
+}
+
+fn blur(img[H,W] : rgba[,]) : rgba[,] {
+    return array[i : H, j : W] average_array(get_pixel_grid(img, i, j))
+}
+
+read image "sample.png" to sample[h,w]
+time let blurred_image = blur(sample)
+write image blurred_image to "sample-blurry.png"
