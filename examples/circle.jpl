@@ -1,0 +1,16 @@
+fn circle(rad: float, width: float) : rgba[,] {
+    let W = 800 
+    let H = 600 
+    let inner_bound = rad - (width/2.0) 
+    let outer_bound = rad + (width/2.0) 
+    return array[i : H, j : W] \
+    if (inner_bound < sqrt( pow(to_float(i - H/2), 2.0) + pow(to_float(j - W/2), 2.0) ) && \
+        outer_bound > sqrt( pow(to_float(i - H/2), 2.0) + pow(to_float(j - W/2), 2.0) )) \
+    then rgba {1.0, 1.0, 1.0, 1.0} \
+    else rgba {0.0, 0.0, 0.0, 1.0}
+}
+
+let rad = 400.0
+let width = 10.0
+time let circle_image = circle(rad, width)
+write image circle_image to "circle.png"
