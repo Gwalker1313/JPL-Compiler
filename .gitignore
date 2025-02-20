@@ -6,3 +6,5 @@ grader
 examples/gradient.jpl
 gradient.png
 a.out
+venv
+JPL.md
