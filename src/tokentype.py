@@ -1,7 +1,7 @@
 from enum import Enum
 
 
-class Token(Enum):
+class Type(Enum):
     ARRAY = 0  
     ASSERT = 1  
     BOOL = 2  
@@ -42,4 +42,3 @@ class Token(Enum):
     VARIABLE = 37  
     VOID = 38  
     WRITE = 39
-

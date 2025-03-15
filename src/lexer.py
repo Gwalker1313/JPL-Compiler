@@ -1,0 +1,158 @@
+from tokens import Token
+import sys
+
+keyword_dict = {"array": 0, "assert": 1, "bool": 2, "else": 6,
+                "false": 9, "float": 10, "fn": 12, "if": 13,
+                "image": 14, "int": 15, "let": 18, "print": 23,
+                "read": 25, "return": 26, "show": 29,
+                "struct": 31, "sum": 32, "then": 33, "time": 34,
+                "to": 35, "true": 36, "void": 38, "write": 39}
+
+singleton_dict = {':': 3, ',': 4, '{': 17, '(': 19, '[': 20,
+                  '}': 24, ')': 27, ']': 28, '=': 8, '+': 22,
+                  '-': 22, '*': 22, '/': 22, '%': 22, '<': 22,
+                  '>': 22, '!': 22}
+
+op_dict = {'==': 22, '!=': 22, '<=': 22, '>=': 22, '&&': 22,
+           '||': 22}
+
+
+def is_valid(char):
+    if (ord(char) > 126 or ord(char) < 32) and ord(char) != 10:
+        sys.stdout.write("Compilation failed: Invalid character in input\n")
+        exit(1)
+    return
+
+
+class Lexer:
+    # global index to keep track of the current position in the given file.
+    def __init__(self):
+        self.curr_index = 0
+
+    def comment(self, file_contents):
+        # Check if the next two indexes are valid to iterate through.
+        comment_type = file_contents[self.curr_index] + file_contents[self.curr_index + 1]
+        self.curr_index += 2
+        if comment_type == "//":
+            while file_contents[self.curr_index] != '\n':
+                is_valid(file_contents[self.curr_index])
+                self.curr_index += 1
+        elif comment_type == "/*":
+            while True:
+                if self.curr_index + 1 < len(file_contents):
+                    is_valid(file_contents[self.curr_index])
+                    curr_pair = file_contents[self.curr_index] + file_contents[self.curr_index + 1]
+                    if curr_pair == "*/":
+                        self.curr_index += 1
+                        break
+                self.curr_index += 1
+        return
+
+    def string_literal(self, file_contents):
+        start_index = self.curr_index
+        self.curr_index += 1
+        while self.curr_index < len(file_contents):
+            is_valid(file_contents[self.curr_index])
+            if file_contents[self.curr_index] != '"':
+                break
+            self.curr_index += 1
+        self.curr_index += 1
+        return Token(file_contents[start_index:self.curr_index], 30, start_index)
+
+    def dot(self, file_contents):
+        start_index = self.curr_index
+        self.curr_index += 1
+        has_digit = False
+        while str.isdigit(file_contents[self.curr_index]):
+            is_valid(file_contents[self.curr_index])
+            has_digit = True
+            self.curr_index += 1
+        if has_digit:
+            return Token(file_contents[start_index:self.curr_index], 11, start_index)
+        return Token(file_contents[start_index:self.curr_index], 5, start_index)
+
+    def number(self, file_contents):
+        start_index = self.curr_index
+        dot = False
+        while str.isdigit(file_contents[self.curr_index]):
+            is_valid(file_contents[self.curr_index])
+            if dot:
+                self.curr_index += 1
+                break
+            self.curr_index += 1
+            if file_contents[self.curr_index] == '.':
+                dot = True
+                self.curr_index += 1
+        if dot:
+            return Token(file_contents[start_index:self.curr_index], 11, start_index)
+        return Token(file_contents[start_index:self.curr_index], 16, start_index)
+
+    def keyword_or_variable(self, file_contents):
+        """
+        Takes in a string representation of a file
+        and iterates the current index until
+        the first valid substring is found.
+        """
+        start_index = self.curr_index
+        while (str.isalpha(file_contents[self.curr_index]) or str.isdigit(file_contents[self.curr_index])
+               or file_contents[self.curr_index] == "_"):
+            is_valid(file_contents[self.curr_index])
+            self.curr_index += 1
+        if file_contents[start_index:self.curr_index] in keyword_dict:
+            return Token(file_contents[start_index:self.curr_index],
+                         keyword_dict[file_contents[start_index:self.curr_index]], start_index)
+        # Report the Enum for a variable if not a keyword.
+        return Token(file_contents[start_index:self.curr_index], 37, start_index)
+
+    def tokenize(self, file_contents):
+        """
+        Takes in a string representation of a file
+        and converts it into a list of Enum tokens.
+        """
+        # Reset the current index for a given file.
+        self.curr_index = 0
+        end_index = len(file_contents)
+
+        is_comment = False
+        tokens = []
+        while self.curr_index < end_index:
+            # Build a given substring.
+            curr_char = file_contents[self.curr_index]
+            # Check for comments and skip them
+            if self.curr_index + 1 < len(file_contents) and curr_char == '/':
+                self.comment(file_contents)
+                self.curr_index += 1
+                is_comment = True
+                continue
+            # Check for boolean operators.
+            elif self.curr_index + 1 < len(file_contents) and curr_char in singleton_dict:
+                next_char = file_contents[self.curr_index + 1]
+                op = curr_char + next_char
+                # self.curr_index += 1
+                if op in op_dict:
+                    tokens.append(Token(op, op_dict[op], self.curr_index))
+                    self.curr_index += 2
+                    continue
+            if curr_char in singleton_dict and not is_comment:
+                tokens.append(Token(curr_char, singleton_dict[curr_char], self.curr_index))
+                self.curr_index += 1
+            elif str.isalpha(curr_char):
+                tokens.append(self.keyword_or_variable(file_contents))
+            elif str.isdigit(curr_char):
+                tokens.append(self.number(file_contents))
+            elif curr_char == '.':
+                tokens.append(self.dot(file_contents))
+            elif curr_char == '"':
+                tokens.append(self.string_literal(file_contents))
+            elif curr_char == '\n':
+                if len(tokens) <= 0:
+                    tokens.append(Token(curr_char, 21, self.curr_index))
+                elif tokens[-1].type != "NEWLINE":  # Check if a newline already exists.
+                    tokens.append(Token(curr_char, 21, self.curr_index))
+                self.curr_index += 1
+            else:
+                is_valid(curr_char)
+                self.curr_index += 1
+            is_comment = False
+
+        return tokens
