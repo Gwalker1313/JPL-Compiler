@@ -29,6 +29,12 @@ class Lexer:
         self.curr_index = 0
 
     def comment(self, file_contents):
+        """
+        Takes in a string representation of a file
+        and iterates the current index until
+        the end of a single line comment or a
+        paired multiline symbol is found.
+        """
         # Check if the next two indexes are valid to iterate through.
         comment_type = file_contents[self.curr_index] + file_contents[self.curr_index + 1]
         self.curr_index += 2
@@ -48,6 +54,13 @@ class Lexer:
         return
 
     def string_literal(self, file_contents):
+        """
+        Takes in a string representation of a file
+        and iterates the current index until
+        finding either a paired quotation mark
+        or illegal character (which exits as an
+        error if encountered).
+        """
         start_index = self.curr_index
         found_pair = False
         found_newline = False
@@ -70,6 +83,12 @@ class Lexer:
         return Token(file_contents[start_index:self.curr_index], 30, start_index)
 
     def dot(self, file_contents):
+        """
+        Takes in a string representation of a file
+        and iterates the current index until
+        a number is found for a float. Records
+        the current token as a "dot" otherwise.
+        """
         start_index = self.curr_index
         self.curr_index += 1
         has_digit = False
@@ -82,13 +101,16 @@ class Lexer:
         return Token(file_contents[start_index:self.curr_index], 5, start_index)
 
     def number(self, file_contents):
+        """
+        Takes in a string representation of a file
+        and iterates the current index until
+        no valid characters for a float or int
+        contiguously remain.
+        """
         start_index = self.curr_index
         dot = False
         while str.isdigit(file_contents[self.curr_index]):
             is_valid(file_contents[self.curr_index])
-            # if dot:
-            #     self.curr_index += 1
-            #     break
             self.curr_index += 1
             if file_contents[self.curr_index] == '.':
                 dot = True
