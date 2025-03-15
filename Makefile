@@ -6,7 +6,7 @@ compile: compiler.py
 	python3 -m py_compile $^
 
 run:
-	python3 src/compiler.py $(TEST)
+	python3 src/compiler.py $(FLAGS) $(TEST)
 
 test2:
 	@echo "Running tests for HW2..."

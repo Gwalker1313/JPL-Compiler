@@ -1,5 +1,4 @@
 from tokens import Token
-import sys
 
 keyword_dict = {"array": 0, "assert": 1, "bool": 2, "else": 6,
                 "false": 9, "float": 10, "fn": 12, "if": 13,
@@ -19,7 +18,7 @@ op_dict = {'==': 22, '!=': 22, '<=': 22, '>=': 22, '&&': 22,
 
 def is_valid(char):
     if (ord(char) > 126 or ord(char) < 32) and ord(char) != 10:
-        sys.stdout.write("Compilation failed: Invalid character in input\n")
+        print("Compilation failed: Invalid character in input\n", flush=True)
         exit(1)
     return
 
@@ -50,12 +49,11 @@ class Lexer:
 
     def string_literal(self, file_contents):
         start_index = self.curr_index
-        self.curr_index += 1
-        while self.curr_index < len(file_contents):
-            is_valid(file_contents[self.curr_index])
-            if file_contents[self.curr_index] != '"':
-                break
+        while self.curr_index < len(file_contents) - 1:
             self.curr_index += 1
+            is_valid(file_contents[self.curr_index])
+            if file_contents[self.curr_index] == '"':
+                break
         self.curr_index += 1
         return Token(file_contents[start_index:self.curr_index], 30, start_index)
 
@@ -76,9 +74,9 @@ class Lexer:
         dot = False
         while str.isdigit(file_contents[self.curr_index]):
             is_valid(file_contents[self.curr_index])
-            if dot:
-                self.curr_index += 1
-                break
+            # if dot:
+            #     self.curr_index += 1
+            #     break
             self.curr_index += 1
             if file_contents[self.curr_index] == '.':
                 dot = True
@@ -116,19 +114,19 @@ class Lexer:
         is_comment = False
         tokens = []
         while self.curr_index < end_index:
-            # Build a given substring.
             curr_char = file_contents[self.curr_index]
             # Check for comments and skip them
             if self.curr_index + 1 < len(file_contents) and curr_char == '/':
-                self.comment(file_contents)
-                self.curr_index += 1
-                is_comment = True
-                continue
+                next_char = file_contents[self.curr_index + 1]
+                if next_char == '/' or next_char == '*':
+                    self.comment(file_contents)
+                    self.curr_index += 1
+                    is_comment = True
+                    continue
             # Check for boolean operators.
-            elif self.curr_index + 1 < len(file_contents) and curr_char in singleton_dict:
+            if self.curr_index + 1 < len(file_contents):
                 next_char = file_contents[self.curr_index + 1]
                 op = curr_char + next_char
-                # self.curr_index += 1
                 if op in op_dict:
                     tokens.append(Token(op, op_dict[op], self.curr_index))
                     self.curr_index += 2
@@ -144,7 +142,7 @@ class Lexer:
                 tokens.append(self.dot(file_contents))
             elif curr_char == '"':
                 tokens.append(self.string_literal(file_contents))
-            elif curr_char == '\n':
+            elif curr_char == '\n' and file_contents[self.curr_index - 1] != '\\':
                 if len(tokens) <= 0:
                     tokens.append(Token(curr_char, 21, self.curr_index))
                 elif tokens[-1].type != "NEWLINE":  # Check if a newline already exists.
