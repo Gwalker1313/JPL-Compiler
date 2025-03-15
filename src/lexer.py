@@ -17,6 +17,10 @@ op_dict = {'==': 22, '!=': 22, '<=': 22, '>=': 22, '&&': 22,
 
 
 def is_valid(char):
+    """
+    Checks if a given character is within the
+    valid range of character ASCII encodings.
+    """
     if (ord(char) > 126 or ord(char) < 32) and ord(char) != 10:
         print("Compilation failed: Invalid character in input\n", flush=True)
         exit(1)
