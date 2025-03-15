@@ -33,7 +33,7 @@ class Lexer:
         comment_type = file_contents[self.curr_index] + file_contents[self.curr_index + 1]
         self.curr_index += 2
         if comment_type == "//":
-            while file_contents[self.curr_index] != '\n':
+            while file_contents[self.curr_index + 1] != '\n':
                 is_valid(file_contents[self.curr_index])
                 self.curr_index += 1
         elif comment_type == "/*":
@@ -49,11 +49,23 @@ class Lexer:
 
     def string_literal(self, file_contents):
         start_index = self.curr_index
+        found_pair = False
+        found_newline = False
         while self.curr_index < len(file_contents) - 1:
             self.curr_index += 1
             is_valid(file_contents[self.curr_index])
             if file_contents[self.curr_index] == '"':
+                found_pair = True
                 break
+            if file_contents[self.curr_index] == '\n':
+                found_newline = True
+                break
+        if not found_pair:
+            print("Compilation failed: Invalid character in input\n", flush=True)
+            exit(1)
+        if found_newline:
+            print("Compilation failed: Invalid character in input\n", flush=True)
+            exit(1)
         self.curr_index += 1
         return Token(file_contents[start_index:self.curr_index], 30, start_index)
 
@@ -96,6 +108,8 @@ class Lexer:
                or file_contents[self.curr_index] == "_"):
             is_valid(file_contents[self.curr_index])
             self.curr_index += 1
+            if self.curr_index >= len(file_contents):
+                break
         if file_contents[start_index:self.curr_index] in keyword_dict:
             return Token(file_contents[start_index:self.curr_index],
                          keyword_dict[file_contents[start_index:self.curr_index]], start_index)
@@ -111,7 +125,6 @@ class Lexer:
         self.curr_index = 0
         end_index = len(file_contents)
 
-        is_comment = False
         tokens = []
         while self.curr_index < end_index:
             curr_char = file_contents[self.curr_index]
@@ -121,7 +134,6 @@ class Lexer:
                 if next_char == '/' or next_char == '*':
                     self.comment(file_contents)
                     self.curr_index += 1
-                    is_comment = True
                     continue
             # Check for boolean operators.
             if self.curr_index + 1 < len(file_contents):
@@ -131,7 +143,7 @@ class Lexer:
                     tokens.append(Token(op, op_dict[op], self.curr_index))
                     self.curr_index += 2
                     continue
-            if curr_char in singleton_dict and not is_comment:
+            if curr_char in singleton_dict:
                 tokens.append(Token(curr_char, singleton_dict[curr_char], self.curr_index))
                 self.curr_index += 1
             elif str.isalpha(curr_char):
@@ -151,6 +163,5 @@ class Lexer:
             else:
                 is_valid(curr_char)
                 self.curr_index += 1
-            is_comment = False
 
         return tokens

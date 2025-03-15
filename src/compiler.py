@@ -31,7 +31,7 @@ def main():
     # Read from standard-in, ignore first argument
     args = sys.argv[1:]
     # args = ["../test.jpl", "-l"]
-    # args = ["../grader/hw2/lexer-tests1/045.jpl", "-l"]
+    # args = ["../grader/hw2/lexer-tests1/170.jpl", "-l"]
     flags = set()
     files = []
     for arg in args:
