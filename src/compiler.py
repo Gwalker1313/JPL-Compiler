@@ -17,13 +17,6 @@ def print_tokens(tokens):
         output += "END_OF_FILE\n"
         file.write(output)
     file.close()
-    # output = ""
-    # for token in tokens:
-    #     if token.type == "NEWLINE":
-    #         output += str(token.type) + "\n"
-    #     else:
-    #         output += str(token.type) + " '" + token.substring + "'\n"
-    # output += "END_OF_FILE\n"
     return output
 
 
