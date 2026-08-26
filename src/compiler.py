@@ -21,7 +21,7 @@ def print_tokens(tokens):
 
 
 def main():
-    # Read from standard-in, ignore first argument
+    # Read from standard-in and sort args into flags or files, ignore first argument.
     args = sys.argv[1:]
     flags = set()
     files = []
