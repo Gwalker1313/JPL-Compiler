@@ -1,6 +1,0 @@
-floatx=1.2..3
-assert 0 == 0, "This is a string literal"
-// This is a comment
-
-
-/* Other Kind */ 313
