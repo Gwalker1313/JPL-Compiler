@@ -1,4 +1,5 @@
 *.exe
+*.pyc
 jplc
 jplc-linux
 rt
