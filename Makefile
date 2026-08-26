@@ -25,4 +25,4 @@ test5:
 	make -C ./grader test-hw5 PART=all DIR=../
 
 clean:
-	rm -fr __pycache__
+	rm -fr src/__pycache__/
