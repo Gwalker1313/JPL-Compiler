@@ -1,6 +1,7 @@
 *.exe
 *.pyc
 *.txt
+*.jpl
 __pycache__
 jplc
 jplc-linux
