@@ -1,5 +1,7 @@
 *.exe
 *.pyc
+*.txt
+__pycache__
 jplc
 jplc-linux
 rt
@@ -11,4 +13,3 @@ venv
 JPL.md
 specs
 test.jpl
-output.txt
