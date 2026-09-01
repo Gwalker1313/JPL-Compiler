@@ -54,6 +54,9 @@ class Lexer:
                     if curr_pair == "*/":
                         self.curr_index += 1
                         break
+                elif self.curr_index + 1 >= len(file_contents):
+                    print("Compilation failed: Invalid character in input\n", flush=True)
+                    exit(1)
                 self.curr_index += 1
         return
 
