@@ -115,14 +115,19 @@ class Lexer:
         contiguously remain.
         """
         start_index = self.curr_index
-        dot = False
-        while str.isdigit(file_contents[self.curr_index]):
-            is_valid(file_contents[self.curr_index])
-            self.curr_index += 1
-            if file_contents[self.curr_index] == '.':
-                dot = True
+        has_dot = False
+        while True:
+            if str.isdigit(file_contents[self.curr_index]):
                 self.curr_index += 1
-        if dot:
+            elif file_contents[self.curr_index] == '.':
+                if has_dot:
+                    print("Compilation failed: Invalid character in input\n", flush=True)
+                    exit(1)
+                has_dot = True
+                self.curr_index += 1
+            else:
+                break
+        if has_dot:
             return Token(file_contents[start_index:self.curr_index], 11, start_index)
         return Token(file_contents[start_index:self.curr_index], 16, start_index)
 
