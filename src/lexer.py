@@ -1,4 +1,5 @@
 from tokens import Token
+from errors import lexical_error
 
 keyword_dict = {"array": 0, "assert": 1, "bool": 2, "else": 6,
                 "false": 9, "float": 10, "fn": 12, "if": 13,
@@ -15,23 +16,23 @@ singleton_dict = {':': 3, ',': 4, '{': 17, '(': 19, '[': 20,
 op_dict = {'==': 22, '!=': 22, '<=': 22, '>=': 22, '&&': 22,
            '||': 22}
 
-
-def is_valid(char):
-    """
-    Checks if a given character is within the
-    valid range of character ASCII encodings.
-    """
-    if (ord(char) > 126 or ord(char) < 32) and ord(char) != 10:
-        print("Compilation failed: Invalid character in input\n", flush=True)
-        exit(1)
-    return
-
-
 class Lexer:
     # global index to keep track of the current position in the given file.
     def __init__(self):
         self.curr_index = 0
+        self.line = 1
 
+    def is_valid(self, char):
+        """
+        Checks if a given character is within the
+        valid range of character ASCII encodings.
+        """
+        if (ord(char) > 126 or ord(char) < 32) and ord(char) != 10:
+            lexical_error(substring=char, type=40, loc=self.curr_index + 1, line=self.line)
+            print("Compilation failed: Invalid character in input\n", flush=True)
+            exit(1)
+        return
+    
     def comment(self, file_contents):
         """
         Takes in a string representation of a file
@@ -44,19 +45,23 @@ class Lexer:
         self.curr_index += 2
         if comment_type == "//":
             while file_contents[self.curr_index + 1] != '\n':
-                is_valid(file_contents[self.curr_index])
+                self.is_valid(file_contents[self.curr_index])
                 self.curr_index += 1
+            self.line += 1
         elif comment_type == "/*":
+            start_index = self.curr_index
             while True:
                 if self.curr_index + 1 < len(file_contents):
-                    is_valid(file_contents[self.curr_index])
+                    self.is_valid(file_contents[self.curr_index])
+                    # Check for newlines to track line numbers for error reporting.
+                    if file_contents[self.curr_index] == '\n':
+                        self.line += 1
                     curr_pair = file_contents[self.curr_index] + file_contents[self.curr_index + 1]
                     if curr_pair == "*/":
                         self.curr_index += 1
                         break
                 elif self.curr_index + 1 >= len(file_contents):
-                    print("Compilation failed: Invalid character in input\n", flush=True)
-                    exit(1)
+                    lexical_error(substring=file_contents[self.curr_index:], type=7, loc=self.curr_index - start_index + 1, line=self.line)
                 self.curr_index += 1
         return
 
@@ -69,23 +74,22 @@ class Lexer:
         error if encountered).
         """
         start_index = self.curr_index
-        found_pair = False
+        found_end = False
         found_newline = False
         while self.curr_index < len(file_contents) - 1:
             self.curr_index += 1
-            is_valid(file_contents[self.curr_index])
+            self.is_valid(file_contents[self.curr_index])
             if file_contents[self.curr_index] == '"':
-                found_pair = True
+                found_end = True
                 break
             if file_contents[self.curr_index] == '\n':
                 found_newline = True
+                self.line += 1
                 break
-        if not found_pair:
-            print("Compilation failed: Invalid character in input\n", flush=True)
-            exit(1)
+        if not found_end:
+            lexical_error(file_contents[start_index:self.curr_index], type=30, loc=self.curr_index - start_index + 1, line=self.line)
         if found_newline:
-            print("Compilation failed: Invalid character in input\n", flush=True)
-            exit(1)
+            lexical_error(file_contents[start_index:self.curr_index], type=21, loc=self.curr_index - start_index + 1, line=self.line)
         self.curr_index += 1
         return Token(file_contents[start_index:self.curr_index], 30, start_index)
 
@@ -100,7 +104,7 @@ class Lexer:
         self.curr_index += 1
         has_digit = False
         while str.isdigit(file_contents[self.curr_index]):
-            is_valid(file_contents[self.curr_index])
+            self.is_valid(file_contents[self.curr_index])
             has_digit = True
             self.curr_index += 1
         if has_digit:
@@ -116,13 +120,12 @@ class Lexer:
         """
         start_index = self.curr_index
         has_dot = False
-        while True:
+        while self.curr_index < len(file_contents):
             if str.isdigit(file_contents[self.curr_index]):
                 self.curr_index += 1
             elif file_contents[self.curr_index] == '.':
                 if has_dot:
-                    print("Compilation failed: Invalid character in input\n", flush=True)
-                    exit(1)
+                    lexical_error(substring=file_contents[start_index:self.curr_index + 1], type=10, loc=self.curr_index - start_index + 1, line=self.line)
                 has_dot = True
                 self.curr_index += 1
             else:
@@ -140,7 +143,7 @@ class Lexer:
         start_index = self.curr_index
         while (str.isalpha(file_contents[self.curr_index]) or str.isdigit(file_contents[self.curr_index])
                or file_contents[self.curr_index] == "_"):
-            is_valid(file_contents[self.curr_index])
+            self.is_valid(file_contents[self.curr_index])
             self.curr_index += 1
             if self.curr_index >= len(file_contents):
                 break
@@ -157,6 +160,7 @@ class Lexer:
         """
         # Reset the current index for a given file.
         self.curr_index = 0
+        # line_index = self.curr_index
         end_index = len(file_contents)
 
         tokens = []
@@ -194,8 +198,14 @@ class Lexer:
                 elif tokens[-1].type != "NEWLINE":  # Check if a newline already exists.
                     tokens.append(Token(curr_char, 21, self.curr_index))
                 self.curr_index += 1
+                # line_index = self.curr_index
+                self.line += 1
             else:
-                is_valid(curr_char)
+                self.is_valid(curr_char)
                 self.curr_index += 1
+
+        # If the program did not terminate an expression with a newline, report an error.
+        # if len(tokens) > 1 and tokens[-1].type != "NEWLINE":
+        #     lexical_error(substring=file_contents[line_index:self.curr_index + 1], type=41, loc=self.curr_index - line_index + 1, line=self.line)
 
         return tokens
