@@ -1,6 +1,6 @@
 from errortype import Type
 
-def lexical_error(substring=None, type = None, loc=None, line=None):
+def lexical_error(name=None, substring=None, type = None, loc=None, line=None):
     """
     Handles lexical errors in a given program by
     printing an error message respective
@@ -9,6 +9,9 @@ def lexical_error(substring=None, type = None, loc=None, line=None):
     if type == None:
         return
     else:
-        highlight = " " * (loc) + "^"
-        print(f"ERROR: {Type(type).name} at line {line}, column {loc}:\n\"{substring}\"\n{highlight}\nCompilation failed: Invalid character in input", flush=True)
+        header = f"{name}:{line}:{loc}: \33[91merror\33[0m: malformed {Type(type).name}"
+        program_line = f"{line} |     {substring}"
+        error_highlight = "  |    " + " " * loc + "\33[91m^\33[0m"
+        error_message = "Compilation failed: Invalid character in input"
+        print(f"{header}\n{program_line}\n{error_highlight}\n{error_message}", flush=True)
     exit(1)

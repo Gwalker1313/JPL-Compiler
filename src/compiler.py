@@ -38,7 +38,7 @@ def main():
         print("Compilation failed: No input files\n", flush=True)
         return
 
-    lexer = Lexer()
+    lexer = Lexer(file_name=files[0])
     tokens = lexer.tokenize(content)
 
     if "-l" in flags:
@@ -46,7 +46,7 @@ def main():
         print(token_string + "Compilation succeeded: lexical analysis complete\n", flush=True)
 
     if len(flags) == 0:
-        print("Compilation succeeded\n", flush=True)
+        print("Compilation succeeded", flush=True)
 
 
 if __name__ == "__main__":
