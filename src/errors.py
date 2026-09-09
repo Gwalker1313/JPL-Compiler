@@ -9,5 +9,6 @@ def lexical_error(substring=None, type = None, loc=None, line=None):
     if type == None:
         return
     else:
-        print(f"ERROR: {Type(type).name} at line {line}, column {loc}:\n\"{substring}\"\nCompilation failed: Invalid character in input\n", flush=True)
+        highlight = " " * (loc) + "^"
+        print(f"ERROR: {Type(type).name} at line {line}, column {loc}:\n\"{substring}\"\n{highlight}\nCompilation failed: Invalid character in input", flush=True)
     exit(1)
