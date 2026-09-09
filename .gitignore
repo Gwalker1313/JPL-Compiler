@@ -4,6 +4,7 @@
 *.jpl
 *.png
 __pycache__
+.DS_Store
 jplc
 jplc-linux
 rt

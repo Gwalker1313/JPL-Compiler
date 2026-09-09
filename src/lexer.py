@@ -160,7 +160,6 @@ class Lexer:
         """
         # Reset the current index for a given file.
         self.curr_index = 0
-        # line_index = self.curr_index
         end_index = len(file_contents)
 
         tokens = []
@@ -198,14 +197,11 @@ class Lexer:
                 elif tokens[-1].type != "NEWLINE":  # Check if a newline already exists.
                     tokens.append(Token(curr_char, 21, self.curr_index))
                 self.curr_index += 1
-                # line_index = self.curr_index
                 self.line += 1
             else:
                 self.is_valid(curr_char)
                 self.curr_index += 1
 
-        # If the program did not terminate an expression with a newline, report an error.
-        # if len(tokens) > 1 and tokens[-1].type != "NEWLINE":
-        #     lexical_error(substring=file_contents[line_index:self.curr_index + 1], type=41, loc=self.curr_index - line_index + 1, line=self.line)
-
+        # Add an END_OF_FILE token to the end of the list for later passes.
+        tokens.append(Token("END_OF_FILE", 7, self.curr_index)) 
         return tokens

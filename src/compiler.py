@@ -10,11 +10,10 @@ def print_tokens(tokens):
     with open('../output.txt', 'w') as file:
         output = ""
         for token in tokens:
-            if token.type == "NEWLINE":
+            if token.type == "NEWLINE" or token.type == "END_OF_FILE":
                 output += str(token.type) + "\n"
             else:
                 output += str(token.type) + " '" + token.substring + "'\n"
-        output += "END_OF_FILE\n"
         file.write(output)
     file.close()
     return output
