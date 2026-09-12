@@ -32,7 +32,8 @@ class Lexer:
         Checks if a given character is within the
         valid range of character ASCII encodings.
         """
-        if (ord(char) > 126 or ord(char) < 32) and ord(char) != 10:
+        char_code = ord(char)
+        if (char_code > 126 or char_code < 32) and char_code != 10:
             error_pos = self.curr_index - self.line_pos
             self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=self.curr_index, line_pos=self.line_pos), type=1, loc=error_pos + 1, line=self.line))
         return
@@ -197,7 +198,7 @@ class Lexer:
                     self.curr_index += 1
                     continue
             # Check for boolean operators.
-            if curr_char in "=!<>&|/" and self.curr_index + 1 < self.file_length:
+            if curr_char in "=!<>&|" and self.curr_index + 1 < self.file_length:
                 next_char = file_contents[self.curr_index + 1]
                 biop = curr_char + next_char
                 biop_result = op_dict.get(biop)
@@ -205,8 +206,9 @@ class Lexer:
                     tokens.append(Token(biop, biop_result, self.curr_index))
                     self.curr_index += 2
                     continue
-            if curr_char in singleton_dict:
-                tokens.append(Token(curr_char, singleton_dict[curr_char], self.curr_index))
+            unop = singleton_dict.get(curr_char)
+            if unop is not None:
+                tokens.append(Token(curr_char, unop, self.curr_index))
                 self.curr_index += 1
             elif str.isalpha(curr_char):
                 tokens.append(self.keyword_or_variable(file_contents))
