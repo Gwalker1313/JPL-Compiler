@@ -231,7 +231,7 @@ class Lexer:
                 self.line += 1
             elif self.is_valid(curr_char) or curr_char == " " or curr_char in "\\\n":
                 self.curr_index += 1
-            else:
+            else: # Check if a valid yet bad use of syntax occurred in place of "whitespace" (i.e. let'x = 2)
                 self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=self.curr_index, line_pos=self.line_pos), type=6, loc=self.curr_index + 1, line=self.line))
                 self.curr_index += 1
 
