@@ -24,6 +24,7 @@ class Lexer:
         self.line_pos = 0 # position of the current line in the file
         self.file_name = file_name
         self.file_contents = None
+        self.file_length = 0
         self.errors = []
 
     def is_valid(self, char):
@@ -38,7 +39,7 @@ class Lexer:
 
     def get_current_line(self, curr_index, line_pos):
         local_index = curr_index
-        while local_index < len(self.file_contents) and self.file_contents[local_index] != '\n':
+        while local_index < self.file_length and self.file_contents[local_index] != '\n':
             local_index += 1
         return self.file_contents[line_pos:local_index]
 
@@ -62,19 +63,17 @@ class Lexer:
             # Retain starting values for error reporting
             start_index = self.curr_index
             start_line_pos = self.line_pos
-            start_line = self.line
             while True:
-                if self.curr_index + 1 < len(file_contents):
+                if self.curr_index + 1 < self.file_length:
                     self.is_valid(file_contents[self.curr_index])
                     # Check for newlines to track line numbers for error reporting.
                     if file_contents[self.curr_index] == '\n':
                         self.line_pos = self.curr_index + 1
                         self.line += 1
-                    curr_pair = file_contents[self.curr_index] + file_contents[self.curr_index + 1]
-                    if curr_pair == "*/":
+                    if file_contents[self.curr_index] == "*" and file_contents[self.curr_index + 1] == "/":
                         self.curr_index += 1
                         break
-                elif self.curr_index + 1 >= len(file_contents):
+                elif self.curr_index + 1 >= self.file_length:
                     error_pos = start_index - start_line_pos
                     self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=start_index, line_pos=start_line_pos), type=3, loc=error_pos - 1, line=self.line))
                     lexical_error(self.errors)
@@ -94,7 +93,7 @@ class Lexer:
         start_line_pos = self.line_pos
         found_end = False
         found_newline = False
-        while self.curr_index < len(file_contents) - 1:
+        while self.curr_index < self.file_length - 1:
             self.curr_index += 1
             self.is_valid(file_contents[self.curr_index])
             if file_contents[self.curr_index] == '"':
@@ -137,7 +136,7 @@ class Lexer:
         """
         start_index = self.curr_index
         has_dot = False
-        while self.curr_index < len(file_contents):
+        while self.curr_index < self.file_length:
             if str.isdigit(file_contents[self.curr_index]):
                 self.curr_index += 1
             elif file_contents[self.curr_index] == '.':
@@ -163,18 +162,18 @@ class Lexer:
                or file_contents[self.curr_index] == "_"):
             self.is_valid(file_contents[self.curr_index])
             self.curr_index += 1
-            if self.curr_index >= len(file_contents):
+            if self.curr_index >= self.file_length:
                 break
-        if file_contents[start_index:self.curr_index] in keyword_dict:
-            return Token(file_contents[start_index:self.curr_index],
-                         keyword_dict[file_contents[start_index:self.curr_index]], start_index)
+        substring = file_contents[start_index:self.curr_index]
+        if substring in keyword_dict:
+            return Token(substring,
+                         keyword_dict[substring], start_index)
         # Check that the variable starts with an alphabetical character only
         if not str.isalpha(file_contents[start_index]):
             error_pos = start_index - self.line_pos
             self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=start_index, line_pos=self.line_pos), type=5, loc=error_pos + 1, line=self.line))
-        # print(self.file_contents[start_index:self.curr_index + 1])
         # Report the Enum for a variable if not a keyword.
-        return Token(file_contents[start_index:self.curr_index], 37, start_index)
+        return Token(substring, 37, start_index)
 
     def tokenize(self, file_contents):
         """
@@ -184,31 +183,26 @@ class Lexer:
         # Reset the current index for a given file.
         self.curr_index = 0
         self.file_contents = file_contents
-        end_index = len(file_contents)
+        self.file_length = len(self.file_contents)
+        end_index = self.file_length
 
         tokens = []
         while self.curr_index < end_index:
-            # print("Tokens:", end=" ")
-            # for token in tokens:
-            #     print([token.substring], end=", ")
-            # print("\nErrors:", end=" ")
-            # for error in self.errors:
-            #     print(error.substring, end=", ")
-            # print("\nindex = " + str(self.curr_index) + "\n\n")
             curr_char = file_contents[self.curr_index]
             # Check for comments and skip them
-            if self.curr_index + 1 < len(file_contents) and curr_char == '/':
+            if self.curr_index + 1 < self.file_length and curr_char == '/':
                 next_char = file_contents[self.curr_index + 1]
                 if next_char == '/' or next_char == '*':
                     self.comment(file_contents)
                     self.curr_index += 1
                     continue
             # Check for boolean operators.
-            if self.curr_index + 1 < len(file_contents):
+            if curr_char in "=!<>&|/" and self.curr_index + 1 < self.file_length:
                 next_char = file_contents[self.curr_index + 1]
-                op = curr_char + next_char
-                if op in op_dict:
-                    tokens.append(Token(op, op_dict[op], self.curr_index))
+                biop = curr_char + next_char
+                biop_result = op_dict.get(biop)
+                if biop_result is not None:
+                    tokens.append(Token(biop, biop_result, self.curr_index))
                     self.curr_index += 2
                     continue
             if curr_char in singleton_dict:
