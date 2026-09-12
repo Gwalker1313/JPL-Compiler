@@ -55,8 +55,8 @@ class Lexer:
         if comment_type == "//":
             while file_contents[self.curr_index + 1] != '\n':
                 self.is_valid(file_contents[self.curr_index])
-                self.is_valid(file_contents[self.curr_index + 1])
                 self.curr_index += 1
+                self.is_valid(file_contents[self.curr_index])
             self.line_pos = self.curr_index + 1
         elif comment_type == "/*":
             # Retain starting values for error reporting
