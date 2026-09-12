@@ -75,7 +75,7 @@ class Lexer:
                         break
                 elif self.curr_index + 1 >= len(file_contents):
                     error_pos = start_index - start_line_pos
-                    self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=start_index, line_pos=start_line_pos), type=3, loc=error_pos, line=self.line))
+                    self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=start_index, line_pos=start_line_pos), type=3, loc=error_pos - 1, line=self.line))
                     lexical_error(self.errors)
                 self.curr_index += 1
         return
@@ -167,6 +167,11 @@ class Lexer:
         if file_contents[start_index:self.curr_index] in keyword_dict:
             return Token(file_contents[start_index:self.curr_index],
                          keyword_dict[file_contents[start_index:self.curr_index]], start_index)
+        # Check that the variable starts with an alphabetical character only
+        if not str.isalpha(file_contents[start_index]):
+            error_pos = start_index - self.line_pos
+            self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=start_index, line_pos=self.line_pos), type=5, loc=error_pos + 1, line=self.line))
+        # print(self.file_contents[start_index:self.curr_index + 1])
         # Report the Enum for a variable if not a keyword.
         return Token(file_contents[start_index:self.curr_index], 37, start_index)
 
@@ -182,6 +187,13 @@ class Lexer:
 
         tokens = []
         while self.curr_index < end_index:
+            # print("Tokens:", end=" ")
+            # for token in tokens:
+            #     print([token.substring], end=", ")
+            # print("\nErrors:", end=" ")
+            # for error in self.errors:
+            #     print(error.substring, end=", ")
+            # print("\nindex = " + str(self.curr_index) + "\n\n")
             curr_char = file_contents[self.curr_index]
             # Check for comments and skip them
             if self.curr_index + 1 < len(file_contents) and curr_char == '/':
@@ -217,9 +229,12 @@ class Lexer:
                 self.curr_index += 1
                 self.line_pos = self.curr_index
                 self.line += 1
-            else:
-                self.is_valid(curr_char)
+            elif self.is_valid(curr_char) or curr_char == " " or curr_char in "\\\n":
                 self.curr_index += 1
+            else:
+                self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=self.curr_index, line_pos=self.line_pos), type=6, loc=self.curr_index + 1, line=self.line))
+                self.curr_index += 1
+
 
         # Add an END_OF_FILE token to the end of the list for later passes.
         tokens.append(Token("END_OF_FILE", 7, self.curr_index)) 
