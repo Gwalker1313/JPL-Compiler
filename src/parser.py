@@ -1,4 +1,4 @@
-import ast.nodes as nodes
+import ast_nodes
 from errors import Error, parser_error
 
 class Parser:
