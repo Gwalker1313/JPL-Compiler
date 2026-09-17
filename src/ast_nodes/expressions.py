@@ -1,0 +1,73 @@
+from dataclasses import dataclass
+
+@dataclass
+class Expr:
+    loc: int
+
+# Literals
+@dataclass
+class IntExpr(Expr):
+    value: int
+@dataclass
+class FloatExpr(Expr):
+    value: float
+@dataclass
+class TrueExpr(Expr): pass
+@dataclass
+class FalseExpr(Expr): pass
+@dataclass
+class VoidExpr(Expr): pass
+@dataclass
+class VarExpr(Expr):
+    name: str
+
+# Constructors
+@dataclass
+class StructLiteralExpr(Expr):
+    struct_name: str
+    fields: list[Expr]
+@dataclass
+class ArrayLiteralExpr(Expr):
+    elements: list[Expr]
+
+# Unary / binary
+@dataclass
+class UnopExpr(Expr):
+    op: str          # '-' or '!'
+    operand: Expr
+@dataclass
+class BinopExpr(Expr):
+    op: str          # '+','-','*','/','%','<','>','<=','>=','==','!=','&&','||'
+    left: Expr
+    right: Expr
+
+# Postfix (highest precedence)
+@dataclass
+class DotExpr(Expr):
+    struct_expr: Expr
+    field: str
+@dataclass
+class ArrayIndexExpr(Expr):
+    array_expr: Expr
+    indices: list[Expr]
+
+# Control-flow / looping expressions
+@dataclass
+class IfExpr(Expr):
+    test: Expr
+    then_branch: Expr
+    else_branch: Expr
+@dataclass
+class ArrayLoopExpr(Expr):
+    bindings: list[tuple[str, Expr]]   # (variable, bound expr) pairs
+    body: Expr
+@dataclass
+class SumLoopExpr(Expr):
+    bindings: list[tuple[str, Expr]]
+    body: Expr
+
+# Calls
+@dataclass
+class CallExpr(Expr):
+    function_name: str
+    args: list[Expr]

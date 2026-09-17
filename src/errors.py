@@ -89,3 +89,19 @@ def lexical_error(errors):
     error_message = "Compilation failed: Invalid character in input"
     print(f"{error_string}{error_message}", flush=True)
     exit(1)
+
+def parser_error(errors):
+    """
+    Handles parser errors in a given program by
+    printing an error message respective
+    to the error type and exiting the program.
+    """
+    error_string = ""
+    for error in errors:
+        header = f"{error.name}:{error.line}:{error.loc}: \33[91merror\33[0m: {Type(error.type).name}"
+        program_line = f"{error.line} |     {highlight_program(error.substring)}{"\33[91m\\n\33[0m" if Type(error.type) == Type.NEWLINE_IN_STRING else ""}"
+        error_highlight = " " * (len(str(error.line)) + 1) + "|    " + " " * error.loc + "\33[92m^\33[0m"
+        error_string += f"{header}\n{program_line}\n{error_highlight}\n"
+    error_message = "Compilation failed: Invalid character in input"
+    print(f"{error_string}{error_message}", flush=True)
+    exit(1)

@@ -1,11 +1,13 @@
 import sys
 from lexer import Lexer
+from parser import Parser
 # from parser import parse_tokens
 
 
 def print_tokens(tokens):
     """
-    Prints all tokens according to jpl spec for the -l flag.
+    Prints all tokens according to jpl 
+    spec for the -l flag.
     """
     with open('../output.txt', 'w') as file:
         output = ""
@@ -18,6 +20,13 @@ def print_tokens(tokens):
     file.close()
     return output
 
+def print_AST(ast):
+    """
+    Prints all nodes in an ast as 
+    S-expressionsto jpl spec for the 
+    -p flag.
+    """
+    return
 
 def main():
     # Read from standard-in and sort args into flags or files, ignore first argument.
@@ -38,8 +47,11 @@ def main():
         print("Compilation failed: No input files\n", flush=True)
         return
 
-    lexer = Lexer(file_name=files[0])
+    file_name = files[0]
+    lexer = Lexer(file_name)
     tokens = lexer.tokenize(content)
+    parser = Parser(file_name)
+    parser.parse
 
     if "-l" in flags:
         token_string = print_tokens(tokens)
