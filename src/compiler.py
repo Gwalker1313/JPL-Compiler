@@ -26,7 +26,13 @@ def print_AST(ast):
     S-expressionsto jpl spec for the 
     -p flag.
     """
-    return
+    with open('../output.txt', 'w') as file:
+        output = ""
+        for node in ast:
+            output += str(node) + "\n"
+        file.write(output)
+    file.close()
+    return output
 
 def main():
     # Read from standard-in and sort args into flags or files, ignore first argument.
@@ -51,11 +57,14 @@ def main():
     lexer = Lexer(file_name)
     tokens = lexer.tokenize(content)
     parser = Parser(file_name)
-    parser.parse
+    ast = parser.parse(tokens)
 
     if "-l" in flags:
         token_string = print_tokens(tokens)
         print(token_string + "Compilation succeeded: lexical analysis complete\n", flush=True)
+    if "-p" in flags:
+            ast_string = print_AST(ast)
+            print(ast_string + "Compilation succeeded: parsing complete\n", flush=True)
 
     if len(flags) == 0:
         print("Compilation succeeded", flush=True)
