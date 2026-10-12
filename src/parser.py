@@ -60,7 +60,7 @@ class Parser:
             elif token.type == "FN":
                 return self.parse_fn_cmd()
             else:
-                self.errors.append(Error(self.file_name, token.substring, "Unexpected token", token.loc, token.line))
+                self.errors.append(Error(self.file_name, token.substring, 7, token.loc, token.line))
                 parser_error(self.errors)
 
         def parse(self, tokens):
