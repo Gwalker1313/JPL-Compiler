@@ -108,7 +108,7 @@ class Lexer:
         if not found_end:
             self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=start_index, line_pos=start_line_pos), type=2, loc=start_index - start_line_pos + 1, line=self.line))
         self.curr_index += 1
-        return Token(file_contents[start_index:self.curr_index], 30, start_index)
+        return Token(file_contents[start_index:self.curr_index], 30, start_index, self.line, start_line_pos)
 
     def dot(self, file_contents):
         """
@@ -125,8 +125,8 @@ class Lexer:
             has_digit = True
             self.curr_index += 1
         if has_digit:
-            return Token(file_contents[start_index:self.curr_index], 11, start_index)
-        return Token(file_contents[start_index:self.curr_index], 5, start_index)
+            return Token(file_contents[start_index:self.curr_index], 11, start_index, self.line, self.line_pos)
+        return Token(file_contents[start_index:self.curr_index], 5, start_index, self.line, self.line_pos)
 
     def number(self, file_contents):
         """
@@ -149,8 +149,8 @@ class Lexer:
             else:
                 break
         if has_dot:
-            return Token(file_contents[start_index:self.curr_index], 11, start_index)
-        return Token(file_contents[start_index:self.curr_index], 16, start_index)
+            return Token(file_contents[start_index:self.curr_index], 11, start_index, self.line, self.line_pos)
+        return Token(file_contents[start_index:self.curr_index], 16, start_index, self.line, self.line_pos)
 
     def keyword_or_variable(self, file_contents):
         """
@@ -168,13 +168,13 @@ class Lexer:
         substring = file_contents[start_index:self.curr_index]
         if substring in keyword_dict:
             return Token(substring,
-                         keyword_dict[substring], start_index)
+                         keyword_dict[substring], start_index, self.line, self.line_pos)
         # Check that the variable starts with an alphabetical character only
         if not str.isalpha(file_contents[start_index]):
             error_pos = start_index - self.line_pos
             self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=start_index, line_pos=self.line_pos), type=5, loc=error_pos + 1, line=self.line))
         # Report the Enum for a variable if not a keyword.
-        return Token(substring, 37, start_index)
+        return Token(substring, 37, start_index, self.line, self.line_pos)
 
     def tokenize(self, file_contents):
         """
@@ -203,12 +203,12 @@ class Lexer:
                 biop = curr_char + next_char
                 biop_result = op_dict.get(biop)
                 if biop_result is not None:
-                    tokens.append(Token(biop, biop_result, self.curr_index))
+                    tokens.append(Token(biop, biop_result, self.curr_index, self.line, self.line_pos))
                     self.curr_index += 2
                     continue
             unop = singleton_dict.get(curr_char)
             if unop is not None:
-                tokens.append(Token(curr_char, unop, self.curr_index))
+                tokens.append(Token(curr_char, unop, self.curr_index, self.line, self.line_pos))
                 self.curr_index += 1
             elif str.isalpha(curr_char):
                 tokens.append(self.keyword_or_variable(file_contents))
@@ -220,21 +220,21 @@ class Lexer:
                 tokens.append(self.string_literal(file_contents))
             elif curr_char == '\n' and file_contents[self.curr_index - 1] != '\\':
                 if len(tokens) <= 0:
-                    tokens.append(Token(curr_char, 21, self.curr_index))
+                    tokens.append(Token(curr_char, 21, self.curr_index, self.line, self.line_pos))
                 elif tokens[-1].type != "NEWLINE":  # Check if a newline already exists.
-                    tokens.append(Token(curr_char, 21, self.curr_index))
+                    tokens.append(Token(curr_char, 21, self.curr_index, self.line, self.line_pos))
                 self.curr_index += 1
                 self.line_pos = self.curr_index
                 self.line += 1
             elif self.is_valid(curr_char) or curr_char == " " or curr_char in "\\\n":
                 self.curr_index += 1
             else: # Check if a valid yet bad use of syntax occurred in place of "whitespace" (i.e. let'x = 2)
-                self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=self.curr_index, line_pos=self.line_pos), type=6, loc=self.curr_index + 1, line=self.line))
+                self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=self.curr_index, line_pos=self.line_pos), type=6, loc=self.curr_index - self.line_pos + 1, line=self.line))
                 self.curr_index += 1
 
 
         # Add an END_OF_FILE token to the end of the list for later passes.
-        tokens.append(Token("END_OF_FILE", 7, self.curr_index)) 
+        tokens.append(Token("END_OF_FILE", 7, self.curr_index, self.line, self.line_pos)) 
         # Check if any errors were collected during lexical analysis.
         if len(self.errors) > 0:
             lexical_error(self.errors)

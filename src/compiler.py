@@ -46,25 +46,30 @@ def main():
             files.append(arg)
 
     # Ensure that at least one file exists.
+    if len(files) == 0:
+        print("Compilation failed: No input files", flush=True)
+        return
     try:
         with open(files[0], 'r', encoding="utf-8", errors="replace") as file:
             content = file.read()
     except FileNotFoundError:
-        print("Compilation failed: No input files\n", flush=True)
+        print("Compilation failed: No input files", flush=True)
         return
 
     file_name = files[0]
     lexer = Lexer(file_name)
     tokens = lexer.tokenize(content)
-    parser = Parser(file_name)
-    ast = parser.parse(tokens)
-
     if "-l" in flags:
         token_string = print_tokens(tokens)
-        print(token_string + "Compilation succeeded: lexical analysis complete\n", flush=True)
+        print(token_string + "Compilation succeeded: lexical analysis complete", flush=True)
+        return
+    parser = Parser(file_name)
+    ast = parser.parse(tokens)
     if "-p" in flags:
-            ast_string = print_AST(ast)
-            print(ast_string + "Compilation succeeded: parsing complete\n", flush=True)
+        ast_string = print_AST(ast)
+        print(ast_string + "Compilation succeeded: parsing complete", flush=True)
+        return
+
 
     if len(flags) == 0:
         print("Compilation succeeded", flush=True)
