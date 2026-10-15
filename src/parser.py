@@ -51,42 +51,46 @@ class Parser:
         self.expect(closing_type, 8)
         return items
 
-    # --------------------------------- Expression Parsers -----------------------------------
-
-    # WIP
-
     # -------------------------------- Arg and Lvalue Parsers --------------------------------
 
     # WIP
 
+    # --------------------------------- Expression Parsers -----------------------------------
+
+    def parse_expr(self):
+        """
+        WIP
+        """
+        return None # Placeholder
+
     # ----------------------------------- Command Parsers ------------------------------------
 
     def parse_read_image_cmd(self):
-            return
+        raise NotImplementedError("parse_read_image_cmd")
 
     def parse_write_image_cmd(self):
-            return
+        raise NotImplementedError("parse_write_image_cmd")
 
     def parse_struct_cmd(self):
-            return
+        raise NotImplementedError("parse_struct_cmd")
 
     def parse_let_cmd(self):
             return LetCmd(lvalue=None, expr=None, loc=self.tokens[self.pos].loc)  # Placeholder implementation
 
     def parse_assert_cmd(self):
-            return
+        raise NotImplementedError("parse_assert_cmd")
 
     def parse_print_cmd(self):
-            return
+        raise NotImplementedError("parse_print_cmd")
 
     def parse_show_cmd(self):
-            return
+        raise NotImplementedError("parse_show_cmd")
 
     def parse_time_cmd(self):
-            return
+        raise NotImplementedError("parse_time_cmd")
 
     def parse_fn_cmd(self):
-            return
+        raise NotImplementedError("parse_fn_cmd")
 
     def parse_command(self):
         """
