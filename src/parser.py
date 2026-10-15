@@ -98,7 +98,7 @@ class Parser:
         raise NotImplementedError("parse_struct_cmd")
 
     def parse_let_cmd(self):
-            return LetCmd(lvalue=None, expr=None, loc=self.tokens[self.pos].loc)  # Placeholder implementation
+        return LetCmd(lvalue=None, expr=None, loc=self.tokens[self.pos].loc)  # Placeholder implementation
 
     def parse_assert_cmd(self):
         raise NotImplementedError("parse_assert_cmd")
