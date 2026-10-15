@@ -1,8 +1,7 @@
 import sys
 from lexer import Lexer
 from parser import Parser
-# from parser import parse_tokens
-
+from source_file import SourceFile
 
 def print_tokens(tokens):
     """
@@ -56,14 +55,14 @@ def main():
         print("Compilation failed: No input files", flush=True)
         return
 
-    file_name = files[0]
-    lexer = Lexer(file_name)
-    tokens = lexer.tokenize(content)
+    source_program = SourceFile(files[0], content)
+    lexer = Lexer(source_program.name)
+    tokens = lexer.tokenize(source_program.text)
     if "-l" in flags:
         token_string = print_tokens(tokens)
         print(token_string + "Compilation succeeded: lexical analysis complete", flush=True)
         return
-    parser = Parser(file_name)
+    parser = Parser(source_program)
     ast = parser.parse(tokens)
     if "-p" in flags:
         ast_string = print_AST(ast)
