@@ -27,7 +27,7 @@ def print_AST(ast):
     """
     with open('../output.txt', 'w') as file:
         output = ""
-        for node in ast:
+        for node in ast.commands:
             output += str(node) + "\n"
         file.write(output)
     file.close()

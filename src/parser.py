@@ -39,7 +39,8 @@ class Parser:
         can be used by later passes with AST nodes.
         """
         line, col = self.source.locate(loc)
-        self.errors.append(Error(self.source.name, self.source.line_text(line),
+        self.errors.append(Error(self.source_program.name, 
+                                 self.source_program.line_text(line),
                                  error_code.value, col, line))
         parser_error(self.errors)
 
@@ -76,15 +77,48 @@ class Parser:
 
     # -------------------------------- Arg and Lvalue Parsers --------------------------------
 
-    # WIP
+    def parse_dimension_name(self):
+        return self.expect("VARIABLE", ErrorType.EXPECTED_VARIABLE).substring
+
+    def parse_argument(self):
+        name = self.expect("VARIABLE", ErrorType.EXPECTED_VARIABLE)
+        if self.peek().type == "LSQUARE":
+            self.advance()
+            dims = self.parse_comma_list(self.parse_dimension_name, "RSQUARE")
+            return ArrayArgument(loc=name.loc, name=name.substring, dims=dims)
+        return VarArgument(loc=name.loc, name=name.substring)
+
+    def parse_lvalue(self):
+        return self.parse_argument()      # the spec: lvalues are merely arguments
 
     # --------------------------------- Expression Parsers -----------------------------------
 
     def parse_expr(self):
         """
-        WIP
+        Initial function for all expression parsing.
         """
-        return None # Placeholder
+        return self.parse_primary()
+
+    def parse_primary(self):
+        token = self.peek()
+        match token.type:
+            case "INTVAL":
+                self.pos += 1
+                return IntExpr(loc=token.loc, value=int(token.substring))
+            case "FLOATVAL":
+                self.pos += 1
+                return FloatExpr(loc=token.loc, value=float(token.substring))
+            case "TRUE":
+                self.pos += 1
+                return TrueExpr(loc=token.loc)
+            case "FALSE":
+                self.pos += 1
+                return FalseExpr(loc=token.loc)
+            case "VARIABLE":
+                self.pos += 1
+                return VarExpr(loc=token.loc, name=token.substring)
+            case _:
+                self.fail(token.loc, ErrorType.EXPECTED_EXPRESSION)
 
     # ----------------------------------- Command Parsers ------------------------------------
 
@@ -98,7 +132,11 @@ class Parser:
         raise NotImplementedError("parse_struct_cmd")
 
     def parse_let_cmd(self):
-        return LetCmd(lvalue=None, expr=None, loc=self.tokens[self.pos].loc)  # Placeholder implementation
+        keyword = self.advance() # LetCmd
+        lvalue = self.parse_lvalue()
+        self.expect("EQUALS", ErrorType.EXPECTED_EQUALS)
+        expr = self.parse_expr()
+        return LetCmd(loc=keyword.loc, lvalue=lvalue, expr=expr)
 
     def parse_assert_cmd(self):
         raise NotImplementedError("parse_assert_cmd")
@@ -137,11 +175,14 @@ class Parser:
         commands = []
         tokens_length = len(self.tokens)
         while True:
+            # print(self.tokens[self.pos].type)
             if self.tokens[self.pos].type == "END_OF_FILE" or self.pos >= tokens_length:
                 break
             if self.tokens[self.pos].type == "NEWLINE":
                 self.pos += 1
                 continue
             commands.append(self.parse_command())
+            # print(len(commands))
             # Expect a file terminator
+            self.expect_terminator()
         return Program(commands)
