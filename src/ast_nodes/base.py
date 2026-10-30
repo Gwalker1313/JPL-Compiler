@@ -1,13 +1,13 @@
 from dataclasses import dataclass, fields
 
-def _sexp(value):
+def sexp(value):
     """
-    Helper function (that we don't want to inherit)
-    for assisting in printing nodes as S-Expressions.
+    Helper function for assisting in printing nodes
+    as S-expressions.
     """
     # Flatten lists by default
     if isinstance(value, (list, tuple)): 
-        return " ".join(s for s in map(_sexp, value) if s)
+        return " ".join(s for s in map(sexp, value) if s)
     # Nested/children nodes recurse via their own __str__
     return str(value) 
 
@@ -19,12 +19,13 @@ class Node:
     """
     loc: int
 
+    
     def __str__(self):
         parts = [type(self).__name__]
-        for f in fields(self):
+        for field in fields(self):
             # locations are omitted from output by default
-            if f.name != "loc": 
-                text = _sexp(getattr(self, f.name))
+            if field.name != "loc": 
+                text = sexp(getattr(self, field.name))
                 # Empty lists contribute nothing
                 if text: 
                     parts.append(text)

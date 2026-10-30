@@ -10,8 +10,8 @@ class Parser:
         self.errors = []
         # Offloads mapping of command types to a dictionary to avoid lengthy if-else chains.
         self._command_parsers = {
-            "READ": self.parse_read_image_cmd,
-            "WRITE": self.parse_write_image_cmd,
+            "READ": self.parse_read_cmd,
+            "WRITE": self.parse_write_cmd,
             "STRUCT": self.parse_struct_cmd,
             "LET": self.parse_let_cmd,
             "ASSERT": self.parse_assert_cmd,
@@ -20,7 +20,6 @@ class Parser:
             "TIME": self.parse_time_cmd,
             "FN": self.parse_fn_cmd,
         }
-
 
     # ------------------------- Error reporting and token management -------------------------
 
@@ -85,11 +84,14 @@ class Parser:
         if self.peek().type == "LSQUARE":
             self.advance()
             dims = self.parse_comma_list(self.parse_dimension_name, "RSQUARE")
-            return ArrayArgument(loc=name.loc, name=name.substring, dims=dims)
-        return VarArgument(loc=name.loc, name=name.substring)
+            return ArrayLValue(loc=name.loc, name=name.substring, dims=dims)
+        return VarLValue(loc=name.loc, name=name.substring)
 
     def parse_lvalue(self):
         return self.parse_argument() # LValues are just Arguments
+
+    def parse_string(self):
+        return self.expect("STRING", ErrorType.EXPECTED_STRING).substring
 
     # --------------------------------- Expression Parsers -----------------------------------
 
@@ -122,11 +124,16 @@ class Parser:
 
     # ----------------------------------- Command Parsers ------------------------------------
 
-    def parse_read_image_cmd(self):
-        raise NotImplementedError("parse_read_image_cmd")
+    def parse_read_cmd(self):
+        keyword = self.advance(); # ReadCmd
+        self.expect("IMAGE", ErrorType.EXPECTED_KEYWORD) # "image" keyword
+        filename = self.parse_string() # String literal
+        self.expect("TO", ErrorType.EXPECTED_KEYWORD) # "to" keyword
+        argument = self.parse_lvalue()
+        return ReadCmd(loc=keyword.loc, filename=filename, argument=argument)
 
-    def parse_write_image_cmd(self):
-        raise NotImplementedError("parse_write_image_cmd")
+    def parse_write_cmd(self):
+        raise NotImplementedError("parse_write_cmd")
 
     def parse_struct_cmd(self):
         raise NotImplementedError("parse_struct_cmd")
@@ -160,7 +167,7 @@ class Parser:
         token = self.tokens[self.pos]
         handler = self._command_parsers.get(token.type)
         if handler is None:
-            self.fail(token.loc, ErrorType.PLACEHOLDER_PARSER_ERROR)
+            self.fail(token.loc, ErrorType.UNEXPECTED_TOKEN)
         return handler()
 
     # ---------------------------------- Main parsing loop -----------------------------------
@@ -173,16 +180,14 @@ class Parser:
         self.tokens = tokens
         self.pos = 0
         commands = []
-        tokens_length = len(self.tokens)
         while True:
             # print(self.tokens[self.pos].type)
-            if self.tokens[self.pos].type == "END_OF_FILE" or self.pos >= tokens_length:
+            if self.tokens[self.pos].type == "END_OF_FILE":
                 break
             if self.tokens[self.pos].type == "NEWLINE":
                 self.pos += 1
                 continue
             commands.append(self.parse_command())
             # print(len(commands))
-            # Expect a file terminator
             self.expect_terminator()
         return Program(commands)

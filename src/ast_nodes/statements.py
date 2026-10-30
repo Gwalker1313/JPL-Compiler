@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from ast_nodes.base import Node
 from ast_nodes.expressions import Expr
-from ast_nodes.lvalues import Argument as LValue
+from ast_nodes.lvalues import LValue
 
 @dataclass
 class Stmt(Node):

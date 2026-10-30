@@ -1,7 +1,7 @@
 from dataclasses import dataclass
-from ast_nodes.base import Node
+from ast_nodes.base import Node, sexp
 from ast_nodes.expressions import Expr
-from ast_nodes.lvalues import Argument, LValue, Binding
+from ast_nodes.lvalues import LValue, Binding
 from ast_nodes.types import TypeNode
 from ast_nodes.statements import Stmt
 
@@ -10,11 +10,11 @@ class Command(Node):
     loc: int
 
 @dataclass
-class ReadImageCmd(Command):
+class ReadCmd(Command):
     filename: str
-    argument: Argument
+    argument: LValue
 @dataclass
-class WriteImageCmd(Command):
+class WriteCmd(Command):
     expr: Expr
     filename: str
 @dataclass
@@ -44,3 +44,7 @@ class FnCmd(Command):
     params: list[Binding]
     return_type: TypeNode
     body: list[Stmt]
+    def __str__(self):
+        parts = ["FnCmd", self.name, f"(({sexp(self.params)}))",
+                 str(self.return_type), sexp(self.body)]
+        return "(" + " ".join(p for p in parts if p) + ")"

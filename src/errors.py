@@ -102,6 +102,6 @@ def parser_error(errors):
         program_line = f"{error.line} |     {highlight_program(error.substring)}{"\33[91m\\n\33[0m" if Type(error.type) == Type.NEWLINE_IN_STRING else ""}"
         error_highlight = " " * (len(str(error.line)) + 1) + "|    " + " " * error.loc + "\33[92m^\33[0m"
         error_string += f"{header}\n{program_line}\n{error_highlight}\n"
-    error_message = "Compilation failed: Invalid character in input"
+    error_message = "Compilation failed: Invalid syntax in input"
     print(f"{error_string}{error_message}", flush=True)
     exit(1)
