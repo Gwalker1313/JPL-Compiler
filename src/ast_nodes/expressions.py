@@ -1,7 +1,8 @@
 from dataclasses import dataclass
+from ast_nodes.base import Node
 
 @dataclass
-class Expr:
+class Expr(Node):
     loc: int
 
 # Literals

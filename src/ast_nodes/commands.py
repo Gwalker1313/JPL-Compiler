@@ -1,11 +1,12 @@
 from dataclasses import dataclass
+from ast_nodes.base import Node
 from ast_nodes.expressions import Expr
 from ast_nodes.lvalues import Argument, LValue, Binding
 from ast_nodes.types import TypeNode
 from ast_nodes.statements import Stmt
 
 @dataclass
-class Command:
+class Command(Node):
     loc: int
 
 @dataclass

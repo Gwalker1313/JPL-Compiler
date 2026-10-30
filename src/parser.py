@@ -38,7 +38,7 @@ class Parser:
         program then exits. Takes a `loc` (not a token) so the same method 
         can be used by later passes with AST nodes.
         """
-        line, col = self.source.locate(loc)
+        line, col = self.source_program.locate(loc)
         self.errors.append(Error(self.source_program.name, 
                                  self.source_program.line_text(line),
                                  error_code.value, col, line))
@@ -89,7 +89,7 @@ class Parser:
         return VarArgument(loc=name.loc, name=name.substring)
 
     def parse_lvalue(self):
-        return self.parse_argument()      # the spec: lvalues are merely arguments
+        return self.parse_argument() # LValues are just Arguments
 
     # --------------------------------- Expression Parsers -----------------------------------
 

@@ -1,7 +1,8 @@
 from dataclasses import dataclass
+from ast_nodes.base import Node
 
 @dataclass
-class TypeNode:
+class TypeNode(Node):
     loc: int
 
 @dataclass
