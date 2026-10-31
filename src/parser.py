@@ -54,9 +54,9 @@ class Parser:
         Consumes the NEWLINE that ends a command. The final command in a
         file may instead be ended by an END_OF_FILE.
         """
-        token = self.tokens[self.pos]
+        token = self.peek()
         if token.type == "NEWLINE":
-            self.pos += 1
+            self.advance()
         elif token.type != "END_OF_FILE":
             self.fail(token.loc, ErrorType.EXPECTED_NEWLINE)
 
@@ -149,7 +149,8 @@ class Parser:
         raise NotImplementedError("parse_assert_cmd")
 
     def parse_print_cmd(self):
-        raise NotImplementedError("parse_print_cmd")
+        keyword = self.advance()
+        return PrintCmd(loc=keyword.loc, message=self.parse_string())
 
     def parse_show_cmd(self):
         raise NotImplementedError("parse_show_cmd")
@@ -164,7 +165,7 @@ class Parser:
         """
         Parses a single command from a list of tokens.
         """
-        token = self.tokens[self.pos]
+        token = self.peek()
         handler = self._command_parsers.get(token.type)
         if handler is None:
             self.fail(token.loc, ErrorType.UNEXPECTED_TOKEN)
@@ -178,16 +179,17 @@ class Parser:
         them into an Abstract Syntax Tree (AST).
         """
         self.tokens = tokens
-        self.pos = 0
         commands = []
         while True:
-            # print(self.tokens[self.pos].type)
-            if self.tokens[self.pos].type == "END_OF_FILE":
+            current_token = self.peek()
+
+            if current_token.type == "END_OF_FILE":
                 break
-            if self.tokens[self.pos].type == "NEWLINE":
-                self.pos += 1
+            if current_token.type == "NEWLINE":
+                self.advance()
                 continue
+
             commands.append(self.parse_command())
-            # print(len(commands))
+
             self.expect_terminator()
         return Program(commands)
