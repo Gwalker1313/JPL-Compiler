@@ -133,7 +133,12 @@ class Parser:
         return ReadCmd(loc=keyword.loc, filename=filename, argument=argument)
 
     def parse_write_cmd(self):
-        raise NotImplementedError("parse_write_cmd")
+        keyword = self.advance(); # WriteCmd
+        self.expect("IMAGE", ErrorType.EXPECTED_KEYWORD) # "image" keyword
+        expr = self.parse_expr()
+        self.expect("TO", ErrorType.EXPECTED_KEYWORD) # "to" keyword
+        filename = self.parse_string() # String literal
+        return WriteCmd(loc=keyword.loc, expr=expr, filename=filename)
 
     def parse_struct_cmd(self):
         raise NotImplementedError("parse_struct_cmd")
