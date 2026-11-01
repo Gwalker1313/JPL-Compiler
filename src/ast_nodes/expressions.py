@@ -12,6 +12,8 @@ class IntExpr(Expr):
 @dataclass
 class FloatExpr(Expr):
     value: float
+    def __str__(self):
+            return f"({type(self).__name__} {int(self.value)})"
 @dataclass
 class TrueExpr(Expr): pass
 @dataclass

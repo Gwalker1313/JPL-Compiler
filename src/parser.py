@@ -154,11 +154,12 @@ class Parser:
         raise NotImplementedError("parse_assert_cmd")
 
     def parse_print_cmd(self):
-        keyword = self.advance()
+        keyword = self.advance() #PrintCmd
         return PrintCmd(loc=keyword.loc, message=self.parse_string())
 
     def parse_show_cmd(self):
-        raise NotImplementedError("parse_show_cmd")
+        keyword = self.advance() # ShowCmd
+        return ShowCmd(loc=keyword.loc, expr=self.parse_expr())
 
     def parse_time_cmd(self):
         raise NotImplementedError("parse_time_cmd")
