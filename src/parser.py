@@ -151,7 +151,11 @@ class Parser:
         return LetCmd(loc=keyword.loc, lvalue=lvalue, expr=expr)
 
     def parse_assert_cmd(self):
-        raise NotImplementedError("parse_assert_cmd")
+        keyword = self.advance() # AssertCmd
+        expr = self.parse_expr()
+        self.expect("COMMA", ErrorType.UNEXPECTED_TOKEN)
+        message = self.parse_string()
+        return AssertCmd(loc=keyword.loc, expr=expr, message=message)
 
     def parse_print_cmd(self):
         keyword = self.advance() #PrintCmd
