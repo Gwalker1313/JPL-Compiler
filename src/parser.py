@@ -109,6 +109,9 @@ class Parser:
                 return IntExpr(loc=token.loc, value=int(token.substring))
             case "FLOATVAL":
                 self.pos += 1
+                value = float(token.substring)
+                if value == float("inf") or value == float("-inf"):  # Check for NaN
+                    self.fail(token.loc, ErrorType.MALFORMED_FLOAT)
                 return FloatExpr(loc=token.loc, value=float(token.substring))
             case "TRUE":
                 self.pos += 1
@@ -166,9 +169,16 @@ class Parser:
         return ShowCmd(loc=keyword.loc, expr=self.parse_expr())
 
     def parse_time_cmd(self):
-        raise NotImplementedError("parse_time_cmd")
+        keyword = self.advance() # TimeCmd
+        return TimeCmd(loc=keyword.loc, command=self.parse_command())
 
     def parse_fn_cmd(self):
+        keyword = self.advance() # FnCmd
+        name = self.expect("VARIABLE", ErrorType.EXPECTED_VARIABLE)
+        self.expect("LPAREN", ErrorType.EXPECTED_LPAREN)
+        # ...
+        self.expect("RPAREN", ErrorType.EXPECTED_RPAREN)
+        self.expect("COLON", ErrorType.EXPECTED_CLOSING_TOKEN)
         raise NotImplementedError("parse_fn_cmd")
 
     def parse_command(self):
