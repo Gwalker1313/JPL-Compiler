@@ -165,6 +165,38 @@ class Parser:
             case _:
                 self.fail(token.loc, ErrorType.EXPECTED_EXPRESSION)
 
+    # ---------------------------------- Statement Parsers -----------------------------------
+
+    def parse_let_stmt(self):
+        keyword = self.advance() # LetStmt
+        lvalue = self.parse_lvalue()
+        self.expect("EQUALS", ErrorType.EXPECTED_EQUALS)
+        expr = self.parse_expr()
+        return LetStmt(loc=keyword.loc, lvalue=lvalue, expr=expr)
+
+    def parse_assert_stmt(self):
+        keyword = self.advance() # AssertStmt
+        expr = self.parse_expr()
+        self.expect("COMMA", ErrorType.UNEXPECTED_TOKEN)
+        message = self.parse_string()
+        return AssertStmt(loc=keyword.loc, expr=expr, message=message)
+
+    def parse_return_stmt(self):
+        keyword = self.advance() # ReturnStmt
+        expr = self.parse_expr()
+        return ReturnStmt(loc=keyword.loc, expr=expr)
+
+    def parse_statement(self):
+        keyword = self.peek() # statement keyword
+        if keyword.type == "LET":
+            return self.parse_let_stmt()
+        elif keyword.type == "ASSERT":
+            return self.parse_assert_stmt()
+        elif keyword.type == "RETURN":
+            return self.parse_return_stmt()
+        else:
+            self.fail(keyword.loc, ErrorType.UNEXPECTED_TOKEN)
+
     # ----------------------------------- Command Parsers ------------------------------------
 
     def parse_read_cmd(self):
@@ -219,18 +251,18 @@ class Parser:
         self.expect("LPAREN", ErrorType.EXPECTED_LPAREN)
         bindings = self.parse_comma_list(self.parse_loop_binding, "RPAREN")
         self.expect("COLON", ErrorType.EXPECTED_COLON)
-        self.advance() # return type
+        return_type = self.advance() # return type
         self.expect("LCURLY", ErrorType.EXPECTED_LCURLY)
         self.expect("NEWLINE", ErrorType.EXPECTED_NEWLINE)
 
         # Function body
         statements = []
         while self.peek().type != "RCURLY":
-            delimiter = self.tokens[self.pos+1]
+            statements.append(self.parse_statement())
+            delimiter = self.advance()
             if delimiter.type != "NEWLINE":
                 print(delimiter.type)
                 self.fail(delimiter.loc, ErrorType.EXPECTED_NEWLINE)
-            # statements.append(self.parse_statement())
 
         self.expect("RCURLY", ErrorType.EXPECTED_RCURLY)
         return FnCmd(loc=keyword.loc, name=name.substring, params=bindings, return_type=TypeNode(loc=keyword.loc), body=statements)
