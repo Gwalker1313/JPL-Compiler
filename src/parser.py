@@ -99,20 +99,56 @@ class Parser:
         """
         Initial function for all expression parsing.
         """
-        return self.parse_primary()
+        match self.peek().type:
+            case "ARRAY":
+                return self.parse_loop(ArrayLoopExpr)
+            case "SUM":
+                return self.parse_loop(SumLoopExpr)
+            case _:
+                return self.parse_postfix()
+                
+    def parse_postfix(self):
+        expr = self.parse_primary()
+        while True:
+            token = self.peek()
+            if token.type == "DOT":
+                self.advance()
+                field = self.expect("VARIABLE", ErrorType.EXPECTED_VARIABLE)
+                expr = DotExpr(loc=token.loc, struct_expr=expr, field=field.substring)
+            elif token.type == "LSQUARE":
+                self.advance()
+                indices = self.parse_comma_list(self.parse_expr, "RSQUARE")
+                expr = ArrayIndexExpr(loc=token.loc, array_expr=expr, indices=indices)
+            else:
+                return expr
+
+    def parse_loop_binding(self):
+        name = self.expect("VARIABLE", ErrorType.EXPECTED_VARIABLE)
+        self.expect("COLON", ErrorType.EXPECTED_COLON)                          # use whichever error code you prefer
+        return (name.substring, self.parse_expr())
+
+    def parse_loop(self, node_class):
+        keyword = self.advance() # Array or Sum
+        self.expect("LSQUARE", ErrorType.EXPECTED_LBRACKET)
+        bindings = self.parse_comma_list(self.parse_loop_binding, "RSQUARE")
+        body = self.parse_expr()
+        return node_class(loc=keyword.loc, bindings=bindings, body=body)
 
     def parse_primary(self):
         token = self.peek()
         match token.type:
             case "INTVAL":
                 self.pos += 1
-                return IntExpr(loc=token.loc, value=int(token.substring))
+                value = int(token.substring)
+                if value > 2**63-1 or value < -2**63: # JPL valid integer range is [-2^63, 2^63-1]
+                    self.fail(token.loc, ErrorType.MALFORMED_INTEGER)
+                return IntExpr(loc=token.loc, value=value)
             case "FLOATVAL":
                 self.pos += 1
                 value = float(token.substring)
                 if value == float("inf") or value == float("-inf"):  # Check for NaN
                     self.fail(token.loc, ErrorType.MALFORMED_FLOAT)
-                return FloatExpr(loc=token.loc, value=float(token.substring))
+                return FloatExpr(loc=token.loc, value=value)
             case "TRUE":
                 self.pos += 1
                 return TrueExpr(loc=token.loc)
@@ -122,6 +158,10 @@ class Parser:
             case "VARIABLE":
                 self.pos += 1
                 return VarExpr(loc=token.loc, name=token.substring)
+            case "LSQUARE":
+                self.pos += 1
+                elements = self.parse_comma_list(self.parse_expr, "RSQUARE")
+                return ArrayLiteralExpr(loc=token.loc, elements=elements)
             case _:
                 self.fail(token.loc, ErrorType.EXPECTED_EXPRESSION)
 
@@ -173,13 +213,27 @@ class Parser:
         return TimeCmd(loc=keyword.loc, command=self.parse_command())
 
     def parse_fn_cmd(self):
+        # Function header
         keyword = self.advance() # FnCmd
         name = self.expect("VARIABLE", ErrorType.EXPECTED_VARIABLE)
         self.expect("LPAREN", ErrorType.EXPECTED_LPAREN)
-        # ...
-        self.expect("RPAREN", ErrorType.EXPECTED_RPAREN)
-        self.expect("COLON", ErrorType.EXPECTED_CLOSING_TOKEN)
-        raise NotImplementedError("parse_fn_cmd")
+        bindings = self.parse_comma_list(self.parse_loop_binding, "RPAREN")
+        self.expect("COLON", ErrorType.EXPECTED_COLON)
+        self.advance() # return type
+        self.expect("LCURLY", ErrorType.EXPECTED_LCURLY)
+        self.expect("NEWLINE", ErrorType.EXPECTED_NEWLINE)
+
+        # Function body
+        statements = []
+        while self.peek().type != "RCURLY":
+            delimiter = self.tokens[self.pos+1]
+            if delimiter.type != "NEWLINE":
+                print(delimiter.type)
+                self.fail(delimiter.loc, ErrorType.EXPECTED_NEWLINE)
+            # statements.append(self.parse_statement())
+
+        self.expect("RCURLY", ErrorType.EXPECTED_RCURLY)
+        return FnCmd(loc=keyword.loc, name=name.substring, params=bindings, return_type=TypeNode(loc=keyword.loc), body=statements)
 
     def parse_command(self):
         """
