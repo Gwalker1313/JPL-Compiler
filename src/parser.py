@@ -123,6 +123,7 @@ class Parser:
                 return expr
 
     def parse_loop_binding(self):
+        print(self.peek().type)
         name = self.expect("VARIABLE", ErrorType.EXPECTED_VARIABLE)
         self.expect("COLON", ErrorType.EXPECTED_COLON)                          # use whichever error code you prefer
         return (name.substring, self.parse_expr())
@@ -216,7 +217,25 @@ class Parser:
         return WriteCmd(loc=keyword.loc, expr=expr, filename=filename)
 
     def parse_struct_cmd(self):
-        raise NotImplementedError("parse_struct_cmd")
+        keyword = self.advance(); # StructCmd
+        name = self.expect("VARIABLE", ErrorType.EXPECTED_VARIABLE)
+        self.expect("LCURLY", ErrorType.EXPECTED_LCURLY)
+        self.expect("NEWLINE", ErrorType.EXPECTED_NEWLINE)
+
+        # Struct fields
+        fields = []
+        while self.peek().type != "RCURLY":
+            field_name = self.expect("VARIABLE", ErrorType.EXPECTED_VARIABLE)
+            self.expect("COLON", ErrorType.EXPECTED_COLON)
+            field_type = self.parse_type() # field type, update this later to ensure valid type
+            fields.append((field_name.substring, field_type))
+            delimiter = self.advance()
+            if delimiter.type != "NEWLINE":
+                print(delimiter.type)
+                self.fail(delimiter.loc, ErrorType.EXPECTED_NEWLINE)
+
+        self.expect("RCURLY", ErrorType.EXPECTED_RCURLY)
+        return StructCmd(loc=keyword.loc, name=name.substring, fields=fields)
 
     def parse_let_cmd(self):
         keyword = self.advance() # LetCmd
@@ -251,7 +270,7 @@ class Parser:
         self.expect("LPAREN", ErrorType.EXPECTED_LPAREN)
         bindings = self.parse_comma_list(self.parse_loop_binding, "RPAREN")
         self.expect("COLON", ErrorType.EXPECTED_COLON)
-        return_type = self.advance() # return type
+        return_type = self.parse_type() # return type
         self.expect("LCURLY", ErrorType.EXPECTED_LCURLY)
         self.expect("NEWLINE", ErrorType.EXPECTED_NEWLINE)
 
@@ -265,7 +284,7 @@ class Parser:
                 self.fail(delimiter.loc, ErrorType.EXPECTED_NEWLINE)
 
         self.expect("RCURLY", ErrorType.EXPECTED_RCURLY)
-        return FnCmd(loc=keyword.loc, name=name.substring, params=bindings, return_type=TypeNode(loc=keyword.loc), body=statements)
+        return FnCmd(loc=keyword.loc, name=name.substring, params=bindings, return_type=return_type, body=statements)
 
     def parse_command(self):
         """
@@ -276,6 +295,49 @@ class Parser:
         if handler is None:
             self.fail(token.loc, ErrorType.UNEXPECTED_TOKEN)
         return handler()
+
+    # ------------------------------------ Type Parsers --------------------------------------
+    
+    def parse_type(self):
+        """
+        Parses a type from a list of tokens and returns a TypeNode.
+        """
+        token = self.advance()
+        next_token = self.peek()
+        if next_token.type == "LSQUARE":
+            self.advance()
+
+            # Dimensions are respective to the number of commas (e.g. [][] = [,]), 
+            dims = 1
+            while self.peek().type == "COMMA":
+                self.advance()
+                dims += 1
+            self.expect("RSQUARE", ErrorType.EXPECTED_RBRACKET)
+
+            match token.type:
+                case "INT":
+                    return ArrayType(loc=token.loc, element_type=IntType(loc=token.loc), rank=dims)
+                case "BOOL":
+                    return ArrayType(loc=token.loc, element_type=BoolType(loc=token.loc), rank=dims)
+                case "FLOAT":
+                    return ArrayType(loc=token.loc, element_type=FloatType(loc=token.loc), rank=dims)
+                case _:
+                    self.fail(token.loc, ErrorType.EXPECTED_TYPE)
+        match token.type:
+            case "INT":
+                self.advance()
+                return IntType(loc=token.loc)
+            case "BOOL":
+                self.advance()
+                return BoolType(loc=token.loc)
+            case "FLOAT":
+                self.advance()
+                return FloatType(loc=token.loc)
+            case "VOID":
+                self.advance()
+                return VoidType(loc=token.loc)
+            case _:
+                self.fail(token.loc, ErrorType.EXPECTED_TYPE)
 
     # ---------------------------------- Main parsing loop -----------------------------------
 
