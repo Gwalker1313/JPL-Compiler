@@ -119,6 +119,10 @@ class Parser:
                 self.advance()
                 indices = self.parse_comma_list(self.parse_expr, "RSQUARE")
                 expr = ArrayIndexExpr(loc=token.loc, array_expr=expr, indices=indices)
+            elif token.type == "LCURLY":
+                self.advance()
+                fields = self.parse_comma_list(self.parse_expr, "RCURLY")
+                expr = StructLiteralExpr(loc=token.loc, struct_name=expr.name, fields=fields)
             else:
                 return expr
 

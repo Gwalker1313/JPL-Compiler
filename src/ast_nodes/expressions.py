@@ -29,6 +29,8 @@ class VarExpr(Expr):
 class StructLiteralExpr(Expr):
     struct_name: str
     fields: list[Expr]
+    def __str__(self):
+        return "(" + type(self).__name__ + " " + self.struct_name + ")"
 @dataclass
 class ArrayLiteralExpr(Expr):
     elements: list[Expr]
