@@ -174,6 +174,9 @@ class Parser:
             case "VARIABLE":
                 self.pos += 1
                 return VarExpr(loc=token.loc, name=token.substring)
+            case "VOID":
+                self.pos += 1
+                return VoidExpr(loc=token.loc)
             case "LSQUARE":
                 self.pos += 1
                 elements = self.parse_comma_list(self.parse_expr, "RSQUARE")
