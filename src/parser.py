@@ -131,10 +131,17 @@ class Parser:
                 return expr
 
     def parse_loop_binding(self):
-        print(self.peek().type)
         name = self.expect("VARIABLE", ErrorType.EXPECTED_VARIABLE)
-        self.expect("COLON", ErrorType.EXPECTED_COLON)                          # use whichever error code you prefer
-        return (name.substring, self.parse_expr())
+        if self.peek().type == "LSQUARE":
+            self.advance()
+            dims = self.parse_comma_list(self.parse_dimension_name, "RSQUARE")
+            lvalue = ArrayLValue(loc=name.loc, name=name.substring, dims=dims)
+            self.expect("COLON", ErrorType.EXPECTED_COLON)
+            return Binding(loc=name.loc, lvalue=lvalue, type=self.parse_type())
+        else:
+            self.expect("COLON", ErrorType.EXPECTED_COLON)
+            lvalue = VarLValue(loc=name.loc, name=name.substring)
+            return Binding(loc=name.loc, lvalue=lvalue, type=self.parse_type())
 
     def parse_loop(self, node_class):
         keyword = self.advance() # Array or Sum
@@ -285,7 +292,6 @@ class Parser:
             statements.append(self.parse_statement())
             delimiter = self.advance()
             if delimiter.type != "NEWLINE":
-                print(delimiter.type)
                 self.fail(delimiter.loc, ErrorType.EXPECTED_NEWLINE)
 
         self.expect("RCURLY", ErrorType.EXPECTED_RCURLY)
@@ -326,6 +332,10 @@ class Parser:
                     return ArrayType(loc=token.loc, element_type=BoolType(loc=token.loc), rank=dims)
                 case "FLOAT":
                     return ArrayType(loc=token.loc, element_type=FloatType(loc=token.loc), rank=dims)
+                case "VOID":
+                    return ArrayType(loc=token.loc, element_type=VoidType(loc=token.loc), rank=dims)
+                case "VARIABLE":
+                    return ArrayType(loc=token.loc, element_type=StructType(loc=token.loc, name=token.substring), rank=dims)
                 case _:
                     self.fail(token.loc, ErrorType.EXPECTED_TYPE)
         match token.type:
