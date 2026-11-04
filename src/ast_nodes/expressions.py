@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from ast_nodes.base import Node
+from ast_nodes.base import Node, sexp
 
 @dataclass
 class Expr(Node):
@@ -30,7 +30,8 @@ class StructLiteralExpr(Expr):
     struct_name: str
     fields: list[Expr]
     def __str__(self):
-        return "(" + type(self).__name__ + " " + self.struct_name + ")"
+        parts = ["StructLiteralExpr", self.struct_name, sexp(self.fields)]
+        return "(" + " ".join(p for p in parts if p) + ")"
 @dataclass
 class ArrayLiteralExpr(Expr):
     elements: list[Expr]
