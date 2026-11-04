@@ -123,6 +123,10 @@ class Parser:
                 self.advance()
                 fields = self.parse_comma_list(self.parse_expr, "RCURLY")
                 expr = StructLiteralExpr(loc=token.loc, struct_name=expr.name, fields=fields)
+            elif token.type == "LPAREN":
+                self.advance()
+                args = self.parse_comma_list(self.parse_expr, "RPAREN")
+                expr = CallExpr(loc=token.loc, function_name=expr.name, args=args)
             else:
                 return expr
 
