@@ -13,6 +13,9 @@ class BoolType(TypeNode): pass
 class FloatType(TypeNode): pass
 @dataclass
 class VoidType(TypeNode): pass
+@dataclass
+class StructType(TypeNode):
+    name: str  # refers to a <variable> introduced by a struct command
 
 @dataclass
 class ArrayType(TypeNode):

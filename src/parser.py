@@ -229,10 +229,7 @@ class Parser:
             self.expect("COLON", ErrorType.EXPECTED_COLON)
             field_type = self.parse_type() # field type, update this later to ensure valid type
             fields.append((field_name.substring, field_type))
-            delimiter = self.advance()
-            if delimiter.type != "NEWLINE":
-                print(delimiter.type)
-                self.fail(delimiter.loc, ErrorType.EXPECTED_NEWLINE)
+            self.expect("NEWLINE", ErrorType.EXPECTED_NEWLINE)
 
         self.expect("RCURLY", ErrorType.EXPECTED_RCURLY)
         return StructCmd(loc=keyword.loc, name=name.substring, fields=fields)
@@ -325,17 +322,15 @@ class Parser:
                     self.fail(token.loc, ErrorType.EXPECTED_TYPE)
         match token.type:
             case "INT":
-                self.advance()
                 return IntType(loc=token.loc)
             case "BOOL":
-                self.advance()
                 return BoolType(loc=token.loc)
             case "FLOAT":
-                self.advance()
                 return FloatType(loc=token.loc)
             case "VOID":
-                self.advance()
                 return VoidType(loc=token.loc)
+            case "VARIABLE":
+                return StructType(loc=token.loc, name=token.substring)
             case _:
                 self.fail(token.loc, ErrorType.EXPECTED_TYPE)
 
