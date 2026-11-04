@@ -312,48 +312,59 @@ class Parser:
 
     # ------------------------------------ Type Parsers --------------------------------------
     
+    def parse_dimension_cardinality(self):
+        """
+        Parses the number of dimensions in an array type, 
+        e.g. int[,] has 2 dimensions, int[] has 1 
+        dimension, and int[,,] has 3 dimensions.
+        """
+        dims = 1
+        while self.peek().type == "COMMA":
+            self.advance()
+            dims += 1
+        self.expect("RSQUARE", ErrorType.EXPECTED_RBRACKET)
+        return dims
+
+    def parse_array_type(self, element_type):
+        """
+        Parses an array type from a list of tokens and returns an ArrayTypeNode.
+        """
+        if self.peek().type == "LSQUARE":
+            loc = self.advance().loc
+            rank=self.parse_dimension_cardinality()
+            element_type = self.parse_array_type(element_type)
+            return ArrayType(loc=loc, element_type=element_type, rank=rank)
+        return element_type
+ 
     def parse_type(self):
         """
         Parses a type from a list of tokens and returns a TypeNode.
         """
         token = self.advance()
-        next_token = self.peek()
-        if next_token.type == "LSQUARE":
-            self.advance()
+        return_type = None
 
-            # Dimensions are respective to the number of commas (e.g. [][] = [,]), 
-            dims = 1
-            while self.peek().type == "COMMA":
-                self.advance()
-                dims += 1
-            self.expect("RSQUARE", ErrorType.EXPECTED_RBRACKET)
-
-            match token.type:
-                case "INT":
-                    return ArrayType(loc=token.loc, element_type=IntType(loc=token.loc), rank=dims)
-                case "BOOL":
-                    return ArrayType(loc=token.loc, element_type=BoolType(loc=token.loc), rank=dims)
-                case "FLOAT":
-                    return ArrayType(loc=token.loc, element_type=FloatType(loc=token.loc), rank=dims)
-                case "VOID":
-                    return ArrayType(loc=token.loc, element_type=VoidType(loc=token.loc), rank=dims)
-                case "VARIABLE":
-                    return ArrayType(loc=token.loc, element_type=StructType(loc=token.loc, name=token.substring), rank=dims)
-                case _:
-                    self.fail(token.loc, ErrorType.EXPECTED_TYPE)
+        # Determine the base type (int, bool, float, void, or struct)
         match token.type:
             case "INT":
-                return IntType(loc=token.loc)
+                return_type = IntType(loc=token.loc)
             case "BOOL":
-                return BoolType(loc=token.loc)
+                return_type = BoolType(loc=token.loc)
             case "FLOAT":
-                return FloatType(loc=token.loc)
+                return_type = FloatType(loc=token.loc)
             case "VOID":
-                return VoidType(loc=token.loc)
+                return_type = VoidType(loc=token.loc)
             case "VARIABLE":
-                return StructType(loc=token.loc, name=token.substring)
+                return_type = StructType(loc=token.loc, name=token.substring)
             case _:
                 self.fail(token.loc, ErrorType.EXPECTED_TYPE)
+
+        # Check for postfix array type, e.g. int[]
+        while self.peek().type == "LSQUARE":
+            self.advance()
+            dims = self.parse_dimension_cardinality()
+            return_type = ArrayType(loc=token.loc, element_type=return_type, rank=dims)
+
+        return return_type        
 
     # ---------------------------------- Main parsing loop -----------------------------------
 
