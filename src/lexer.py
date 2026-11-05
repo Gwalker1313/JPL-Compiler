@@ -58,9 +58,6 @@ class Lexer:
             while file_contents[self.curr_index] != '\n':
                 self.is_valid(file_contents[self.curr_index])
                 self.curr_index += 1
-            self.curr_index -= 1 # added to fix skipping a NEWLINE token
-            if self.file_contents[self.curr_index] == '\\':
-                self.curr_index -= 1
             self.line_pos = self.curr_index + 1
         elif comment_type == "/*":
             # Retain starting values for error reporting
@@ -74,7 +71,7 @@ class Lexer:
                         self.line_pos = self.curr_index + 1
                         self.line += 1
                     if file_contents[self.curr_index] == "*" and file_contents[self.curr_index + 1] == "/":
-                        self.curr_index += 1
+                        self.curr_index += 2
                         break
                 elif self.curr_index + 1 >= self.file_length:
                     error_pos = start_index - start_line_pos
@@ -197,7 +194,6 @@ class Lexer:
                 next_char = file_contents[self.curr_index + 1]
                 if next_char == '/' or next_char == '*':
                     self.comment(file_contents)
-                    self.curr_index += 1
                     continue
             # Check for boolean operators.
             if curr_char in "=!<>&|" and self.curr_index + 1 < self.file_length:
@@ -220,7 +216,7 @@ class Lexer:
                 tokens.append(self.dot(file_contents))
             elif curr_char == '"':
                 tokens.append(self.string_literal(file_contents))
-            elif curr_char == '\n' and file_contents[self.curr_index - 1] != '\\':
+            elif curr_char == '\n':
                 if len(tokens) <= 0:
                     tokens.append(Token(curr_char, 21, self.curr_index, self.line, self.line_pos))
                 elif tokens[-1].type != "NEWLINE": # Check if a newline already exists.
@@ -228,8 +224,17 @@ class Lexer:
                 self.curr_index += 1
                 self.line_pos = self.curr_index
                 self.line += 1
-            elif self.is_valid(curr_char) or curr_char == " " or curr_char in "\\\n":
+            elif self.is_valid(curr_char) or curr_char == " ":
                 self.curr_index += 1
+            elif curr_char == '\\':
+                self.curr_index += 1
+                if self.curr_index < self.file_length and file_contents[self.curr_index] == '\n':
+                    self.line_pos = self.curr_index + 1
+                    self.line += 1
+                    self.curr_index += 1
+                else:
+                    error_pos = self.curr_index - self.line_pos
+                    self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=self.curr_index, line_pos=self.line_pos), type=6, loc=error_pos, line=self.line))
             else: # Check if a valid yet bad use of syntax occurred in place of "whitespace" (i.e. let'x = 2)
                 self.errors.append(Error(name=self.file_name, substring=self.get_current_line(curr_index=self.curr_index, line_pos=self.line_pos), type=6, loc=self.curr_index - self.line_pos + 1, line=self.line))
                 self.curr_index += 1
