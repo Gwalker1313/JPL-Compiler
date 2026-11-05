@@ -55,14 +55,12 @@ class Lexer:
         comment_type = file_contents[self.curr_index] + file_contents[self.curr_index + 1]
         self.curr_index += 2
         if comment_type == "//":
-            if file_contents[self.curr_index] == '\n':
-                self.curr_index -= 1 # added to fix skipping a NEWLINE token
-                return
-            else:
-                while file_contents[self.curr_index + 1] != '\n':
-                    self.is_valid(file_contents[self.curr_index])
-                    self.curr_index += 1
-            self.is_valid(file_contents[self.curr_index])
+            while file_contents[self.curr_index] != '\n':
+                self.is_valid(file_contents[self.curr_index])
+                self.curr_index += 1
+            self.curr_index -= 1 # added to fix skipping a NEWLINE token
+            if self.file_contents[self.curr_index] == '\\':
+                self.curr_index -= 1
             self.line_pos = self.curr_index + 1
         elif comment_type == "/*":
             # Retain starting values for error reporting
@@ -225,7 +223,7 @@ class Lexer:
             elif curr_char == '\n' and file_contents[self.curr_index - 1] != '\\':
                 if len(tokens) <= 0:
                     tokens.append(Token(curr_char, 21, self.curr_index, self.line, self.line_pos))
-                elif tokens[-1].type != "NEWLINE":  # Check if a newline already exists.
+                elif tokens[-1].type != "NEWLINE": # Check if a newline already exists.
                     tokens.append(Token(curr_char, 21, self.curr_index, self.line, self.line_pos))
                 self.curr_index += 1
                 self.line_pos = self.curr_index
