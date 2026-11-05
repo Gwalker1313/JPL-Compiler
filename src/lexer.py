@@ -56,7 +56,7 @@ class Lexer:
         self.curr_index += 2
         if comment_type == "//":
             if file_contents[self.curr_index] == '\n':
-                self.curr_index -= 1
+                self.curr_index -= 1 # added to fix skipping a NEWLINE token
                 return
             else:
                 while file_contents[self.curr_index + 1] != '\n':
