@@ -57,10 +57,70 @@ class ArrayIndexExpr(Expr):
     array_expr: Expr
     indices: list[Expr]
 
+# Binop and Unop expressions
+@dataclass
+class AddExpr(BinopExpr):
+    left: Expr
+    right: Expr
+@dataclass
+class SubExpr(BinopExpr):
+    left: Expr
+    right: Expr
+@dataclass
+class MulExpr(BinopExpr):
+    left: Expr
+    right: Expr
+@dataclass
+class DivExpr(BinopExpr):
+    left: Expr
+    right: Expr
+@dataclass
+class ModExpr(BinopExpr):
+    left: Expr
+    right: Expr
+@dataclass
+class NegExpr(UnopExpr):
+    expr: Expr
+@dataclass
+class NotExpr(UnopExpr):
+    expr: Expr
+@dataclass
+class LtExpr(BinopExpr):
+    left: Expr
+    right: Expr
+@dataclass
+class GtExpr(BinopExpr):
+    left: Expr
+    right: Expr
+@dataclass
+class LeExpr(BinopExpr):
+    left: Expr
+    right: Expr
+@dataclass
+class GeExpr(BinopExpr):
+    left: Expr
+    right: Expr
+@dataclass
+class EqExpr(BinopExpr):
+    left: Expr
+    right: Expr
+@dataclass
+class NeExpr(BinopExpr):
+    left: Expr
+    right: Expr
+@dataclass
+class AndExpr(BinopExpr):
+    left: Expr
+    right: Expr
+@dataclass
+class OrExpr(BinopExpr):
+    left: Expr
+    right: Expr
+
 # Control-flow / looping expressions
 @dataclass
 class IfExpr(Expr):
-    test: Expr
+    condition: Expr
     then_branch: Expr
     else_branch: Expr
 @dataclass
