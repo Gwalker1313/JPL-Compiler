@@ -95,11 +95,55 @@ class Parser:
 
     # --------------------------------- Expression Parsers -----------------------------------
 
+    # Definitions of operators from highest to lowest precedence.
+    BINARY_OPS = { 
+        "*": (4, MulExpr), "/": (4, DivExpr), "%": (4, ModExpr),
+        "+": (3, AddExpr), "-": (3, SubExpr),
+        "<": (2, LtExpr), "<=": (2, LeExpr), "==": (2, EqExpr), "!=": (2, NeExpr), ">=": (2, GeExpr), ">": (2, GtExpr),
+        "&&": (1, AndExpr), "||": (1, OrExpr),
+    }
+
+    UNARY_OPS = {
+        "-": (1, NegExpr), "!": (1, NotExpr)
+    }
+
     def parse_expr(self):
         """
         Initial function for all expression parsing.
         """
         match self.peek().type:
+            case "ARRAY":
+                return self.parse_loop(ArrayLoopExpr)
+            case "SUM":
+                return self.parse_loop(SumLoopExpr)
+            case _:
+                return self.parse_postfix()
+
+    def parse_binop(self):
+        """
+        Parses binary operations from a list of tokens into a 
+        BinopExpr AST node.
+        """
+        left = self.parse_unop()
+        while self.peek().type in Parser.BINARY_OPS:
+            op_token = self.advance()
+            right = self.parse_unop()
+            left = self.BINARY_OPS[op_token.substring](loc=op_token.loc, left=left, op=op_token.substring, right=right)
+        return left
+
+    def parse_if(self):
+        keyword = self.advance() # IfExpr
+        condition = self.parse_expr()
+        self.expect("THEN", ErrorType.EXPECTED_KEYWORD)
+        then_branch = self.parse_expr()
+        self.expect("ELSE", ErrorType.EXPECTED_KEYWORD)
+        else_branch = self.parse_expr()
+        return IfExpr(loc=keyword.loc, condition=condition, then_branch=then_branch, else_branch=else_branch)
+
+    def parse_unop(self):
+        match self.peek().type:
+            case "IF":
+                return self.parse_if()
             case "ARRAY":
                 return self.parse_loop(ArrayLoopExpr)
             case "SUM":

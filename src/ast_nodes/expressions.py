@@ -43,8 +43,8 @@ class UnopExpr(Expr):
     operand: Expr
 @dataclass
 class BinopExpr(Expr):
-    op: str          # '+','-','*','/','%','<','>','<=','>=','==','!=','&&','||'
     left: Expr
+    op: str          # '+','-','*','/','%','<','>','<=','>=','==','!=','&&','||'
     right: Expr
 
 # Postfix (highest precedence)
@@ -59,63 +59,35 @@ class ArrayIndexExpr(Expr):
 
 # Binop and Unop expressions
 @dataclass
-class AddExpr(BinopExpr):
-    left: Expr
-    right: Expr
+class AddExpr(BinopExpr): pass
 @dataclass
-class SubExpr(BinopExpr):
-    left: Expr
-    right: Expr
+class SubExpr(BinopExpr): pass
 @dataclass
-class MulExpr(BinopExpr):
-    left: Expr
-    right: Expr
+class MulExpr(BinopExpr): pass
 @dataclass
-class DivExpr(BinopExpr):
-    left: Expr
-    right: Expr
+class DivExpr(BinopExpr): pass
 @dataclass
-class ModExpr(BinopExpr):
-    left: Expr
-    right: Expr
+class ModExpr(BinopExpr): pass
 @dataclass
-class NegExpr(UnopExpr):
-    expr: Expr
+class NegExpr(UnopExpr): pass
 @dataclass
-class NotExpr(UnopExpr):
-    expr: Expr
+class NotExpr(UnopExpr): pass
 @dataclass
-class LtExpr(BinopExpr):
-    left: Expr
-    right: Expr
+class LtExpr(BinopExpr): pass
 @dataclass
-class GtExpr(BinopExpr):
-    left: Expr
-    right: Expr
+class GtExpr(BinopExpr): pass
 @dataclass
-class LeExpr(BinopExpr):
-    left: Expr
-    right: Expr
+class LeExpr(BinopExpr): pass
 @dataclass
-class GeExpr(BinopExpr):
-    left: Expr
-    right: Expr
+class GeExpr(BinopExpr): pass
 @dataclass
-class EqExpr(BinopExpr):
-    left: Expr
-    right: Expr
+class EqExpr(BinopExpr): pass
 @dataclass
-class NeExpr(BinopExpr):
-    left: Expr
-    right: Expr
+class NeExpr(BinopExpr): pass
 @dataclass
-class AndExpr(BinopExpr):
-    left: Expr
-    right: Expr
+class AndExpr(BinopExpr): pass
 @dataclass
-class OrExpr(BinopExpr):
-    left: Expr
-    right: Expr
+class OrExpr(BinopExpr): pass
 
 # Control-flow / looping expressions
 @dataclass
