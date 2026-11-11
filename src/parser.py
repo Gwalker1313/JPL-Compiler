@@ -20,6 +20,16 @@ class Parser:
             "TIME": self.parse_time_cmd,
             "FN": self.parse_fn_cmd,
         }
+        # Definitions of operators from highest to lowest precedence.
+        self.BINARY_OPS = { 
+                "*": 4, "/": 4, "%": 4,
+                "+": 3, "-": 3,
+                "<": 2, "<=": 2, "==": 2, "!=": 2, ">=": 2, ">": 2,
+                "&&": 1, "||": 1,
+            }
+        self.UNARY_OPS = {
+            "-": 1, "!": 1
+        }
 
     # ------------------------- Error reporting and token management -------------------------
 
@@ -93,43 +103,32 @@ class Parser:
     def parse_string(self):
         return self.expect("STRING", ErrorType.EXPECTED_STRING).substring
 
-    # --------------------------------- Expression Parsers -----------------------------------
-
-    # Definitions of operators from highest to lowest precedence.
-    BINARY_OPS = { 
-        "*": (4, MulExpr), "/": (4, DivExpr), "%": (4, ModExpr),
-        "+": (3, AddExpr), "-": (3, SubExpr),
-        "<": (2, LtExpr), "<=": (2, LeExpr), "==": (2, EqExpr), "!=": (2, NeExpr), ">=": (2, GeExpr), ">": (2, GtExpr),
-        "&&": (1, AndExpr), "||": (1, OrExpr),
-    }
-
-    UNARY_OPS = {
-        "-": (1, NegExpr), "!": (1, NotExpr)
-    }
+    # --------------------------------- Expression Parsers -----------------------------------    
 
     def parse_expr(self):
         """
         Initial function for all expression parsing.
         """
-        match self.peek().type:
-            case "ARRAY":
-                return self.parse_loop(ArrayLoopExpr)
-            case "SUM":
-                return self.parse_loop(SumLoopExpr)
-            case _:
-                return self.parse_postfix()
+        return self.parse_binop(1)
 
-    def parse_binop(self):
+    def parse_binop(self, min_precedence):
         """
         Parses binary operations from a list of tokens into a 
         BinopExpr AST node.
         """
         left = self.parse_unop()
-        while self.peek().type in Parser.BINARY_OPS:
-            op_token = self.advance()
-            right = self.parse_unop()
-            left = self.BINARY_OPS[op_token.substring](loc=op_token.loc, left=left, op=op_token.substring, right=right)
-        return left
+        while True:
+            token = self.peek()
+            # If the token isn't an operator, then we don't entertain continuing.
+            if token.type == "OP":
+                precedence = self.BINARY_OPS.get(token.substring, 0)
+            else:
+                precedence = 0 
+            if precedence < min_precedence:
+                return left
+            self.advance()
+            right = self.parse_binop(precedence + 1)
+            left = BinopExpr(loc=token.loc, left=left, op=token.substring, right=right)
 
     def parse_if(self):
         keyword = self.advance() # IfExpr
@@ -141,7 +140,12 @@ class Parser:
         return IfExpr(loc=keyword.loc, condition=condition, then_branch=then_branch, else_branch=else_branch)
 
     def parse_unop(self):
-        match self.peek().type:
+        token = self.peek()
+        match token.type:
+            case "OP" if token.substring in self.UNARY_OPS:
+                self.advance()
+                operand = self.parse_unop()
+                return UnopExpr(loc=token.loc, op=token.substring, operand=operand)
             case "IF":
                 return self.parse_if()
             case "ARRAY":
