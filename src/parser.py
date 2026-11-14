@@ -211,12 +211,13 @@ class Parser:
                 self.pos += 1
                 return FalseExpr(loc=token.loc)
             case "VARIABLE":
-                next_token = self.advance()
-                if next_token == "LPAREN":
+                self.advance()
+                next_token = self.peek()
+                if next_token.type == "LPAREN":
                     self.pos += 1
                     args = self.parse_comma_list(self.parse_expr, "RPAREN")
                     return CallExpr(loc=token.loc, function_name=token.substring, args=args)
-                if next_token == "LCURLY":
+                if next_token.type == "LCURLY":
                     self.pos += 1
                     fields = self.parse_comma_list(self.parse_expr, "RCURLY")
                     return StructLiteralExpr(loc=token.loc, struct_name=token.substring, fields=fields)
