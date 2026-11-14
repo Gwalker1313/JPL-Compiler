@@ -64,12 +64,18 @@ class IfExpr(Expr):
     then_branch: Expr
     else_branch: Expr
 @dataclass
+class LoopBinding(Node):
+    name: str
+    bound: Expr
+    def __str__(self):
+        return f"{self.name} {self.bound}"
+@dataclass
 class ArrayLoopExpr(Expr):
-    bindings: list[tuple[str, Expr]]   # (variable, bound expr) pairs
+    bindings: list[LoopBinding]
     body: Expr
 @dataclass
 class SumLoopExpr(Expr):
-    bindings: list[tuple[str, Expr]]
+    bindings: list[LoopBinding]
     body: Expr
 
 # Calls

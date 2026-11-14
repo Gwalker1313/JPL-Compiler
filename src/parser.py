@@ -167,29 +167,20 @@ class Parser:
                 self.advance()
                 indices = self.parse_comma_list(self.parse_expr, "RSQUARE")
                 expr = ArrayIndexExpr(loc=token.loc, array_expr=expr, indices=indices)
-            elif token.type == "LCURLY":
-                self.advance()
-                fields = self.parse_comma_list(self.parse_expr, "RCURLY")
-                expr = StructLiteralExpr(loc=token.loc, struct_name=expr.name, fields=fields)
-            elif token.type == "LPAREN":
-                self.advance()
-                args = self.parse_comma_list(self.parse_expr, "RPAREN")
-                expr = CallExpr(loc=token.loc, function_name=expr.name, args=args)
             else:
                 return expr
 
+    def parse_binding(self):
+        lvalue = self.parse_lvalue() # Arg
+        self.expect("COLON", ErrorType.EXPECTED_COLON)
+        type = self.parse_type()
+        return Binding(loc=lvalue.loc, lvalue=lvalue, type=type)
+
     def parse_loop_binding(self):
         name = self.expect("VARIABLE", ErrorType.EXPECTED_VARIABLE)
-        if self.peek().type == "LSQUARE":
-            self.advance()
-            dims = self.parse_comma_list(self.parse_dimension_name, "RSQUARE")
-            lvalue = ArrayLValue(loc=name.loc, name=name.substring, dims=dims)
-            self.expect("COLON", ErrorType.EXPECTED_COLON)
-            return Binding(loc=name.loc, lvalue=lvalue, type=self.parse_type())
-        else:
-            self.expect("COLON", ErrorType.EXPECTED_COLON)
-            lvalue = VarLValue(loc=name.loc, name=name.substring)
-            return Binding(loc=name.loc, lvalue=lvalue, type=self.parse_type())
+        self.expect("COLON", ErrorType.EXPECTED_COLON)
+        bound = self.parse_expr()
+        return LoopBinding(loc=name.loc, name=name.substring, bound=bound) 
 
     def parse_loop(self, node_class):
         keyword = self.advance() # Array or Sum
@@ -220,7 +211,15 @@ class Parser:
                 self.pos += 1
                 return FalseExpr(loc=token.loc)
             case "VARIABLE":
-                self.pos += 1
+                next_token = self.advance()
+                if next_token == "LPAREN":
+                    self.pos += 1
+                    args = self.parse_comma_list(self.parse_expr, "RPAREN")
+                    return CallExpr(loc=token.loc, function_name=token.substring, args=args)
+                if next_token == "LCURLY":
+                    self.pos += 1
+                    fields = self.parse_comma_list(self.parse_expr, "RCURLY")
+                    return StructLiteralExpr(loc=token.loc, struct_name=token.substring, fields=fields)
                 return VarExpr(loc=token.loc, name=token.substring)
             case "VOID":
                 self.pos += 1
@@ -229,6 +228,11 @@ class Parser:
                 self.pos += 1
                 elements = self.parse_comma_list(self.parse_expr, "RSQUARE")
                 return ArrayLiteralExpr(loc=token.loc, elements=elements)
+            case "LPAREN":
+                self.pos += 1
+                expr = self.parse_expr()
+                self.expect("RPAREN", ErrorType.EXPECTED_RPAREN)
+                return expr
             case _:
                 self.fail(token.loc, ErrorType.EXPECTED_EXPRESSION)
 
@@ -331,7 +335,7 @@ class Parser:
         keyword = self.advance() # FnCmd
         name = self.expect("VARIABLE", ErrorType.EXPECTED_VARIABLE)
         self.expect("LPAREN", ErrorType.EXPECTED_LPAREN)
-        bindings = self.parse_comma_list(self.parse_loop_binding, "RPAREN")
+        bindings = self.parse_comma_list(self.parse_binding, "RPAREN")
         self.expect("COLON", ErrorType.EXPECTED_COLON)
         return_type = self.parse_type() # return type
         self.expect("LCURLY", ErrorType.EXPECTED_LCURLY)
