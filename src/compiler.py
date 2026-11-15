@@ -7,6 +7,11 @@ from source_file import SourceFile
 # Default recursion limit is 1000 and we can
 # pretty easily go past that on accident.
 sys.setrecursionlimit(10000)
+# Garbage collection is by default ran at 700 
+# objects for persistent programs, but we're a
+# compiler so that's not applicable to us.
+# Ref counted objects are still handled, but 
+# cyclical stuff is now dealt with later).
 gc.set_threshold(200_000, 20, 20)
 
 def print_tokens(tokens):
