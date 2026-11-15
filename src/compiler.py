@@ -1,7 +1,13 @@
 import sys
+import gc
 from lexer import Lexer
 from parser import Parser
 from source_file import SourceFile
+
+# Default recursion limit is 1000 and we can
+# pretty easily go past that on accident.
+sys.setrecursionlimit(10000)
+gc.set_threshold(200_000, 20, 20)
 
 def print_tokens(tokens):
     """

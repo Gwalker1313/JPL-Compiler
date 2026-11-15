@@ -79,7 +79,7 @@ class Parser:
         if self.peek().type != closing_type:
             items.append(parse_item())
             while self.peek().type == "COMMA":
-                self.advance()
+                self.pos += 1
                 items.append(parse_item())
         self.expect(closing_type, ErrorType.EXPECTED_CLOSING_TOKEN)
         return items
@@ -105,20 +105,16 @@ class Parser:
 
     # --------------------------------- Expression Parsers -----------------------------------    
 
-    def parse_expr(self):
+    def parse_expr(self, min_precedence=1):
         """
         Initial function for all expression parsing.
-        """
-        return self.parse_binop(1)
-
-    def parse_binop(self, min_precedence):
-        """
-        Parses binary operations from a list of tokens into a 
-        BinopExpr AST node.
+        Begins parsing with binary operations from 
+        a list of tokens into a BinopExpr AST node.
         """
         left = self.parse_unop()
+        tokens = self.tokens
         while True:
-            token = self.peek()
+            token = tokens[self.pos]
             # If the token isn't an operator, then we don't entertain continuing.
             if token.type == "OP":
                 precedence = self.BINARY_OPS.get(token.substring, 0)
@@ -126,8 +122,8 @@ class Parser:
                 precedence = 0 
             if precedence < min_precedence:
                 return left
-            self.advance()
-            right = self.parse_binop(precedence + 1)
+            self.pos += 1
+            right = self.parse_expr(precedence + 1)
             left = BinopExpr(loc=token.loc, left=left, op=token.substring, right=right)
 
     def parse_if(self):
@@ -140,10 +136,11 @@ class Parser:
         return IfExpr(loc=keyword.loc, condition=condition, then_branch=then_branch, else_branch=else_branch)
 
     def parse_unop(self):
-        token = self.peek()
+        tokens = self.tokens
+        token = tokens[self.pos]
         match token.type:
             case "OP" if token.substring in self.UNARY_OPS:
-                self.advance()
+                self.pos += 1
                 operand = self.parse_unop()
                 return UnopExpr(loc=token.loc, op=token.substring, operand=operand)
             case "IF":
@@ -157,14 +154,15 @@ class Parser:
                 
     def parse_postfix(self):
         expr = self.parse_primary()
+        tokens = self.tokens
         while True:
-            token = self.peek()
+            token = tokens[self.pos]
             if token.type == "DOT":
-                self.advance()
+                self.pos += 1
                 field = self.expect("VARIABLE", ErrorType.EXPECTED_VARIABLE)
                 expr = DotExpr(loc=token.loc, struct_expr=expr, field=field.substring)
             elif token.type == "LSQUARE":
-                self.advance()
+                self.pos += 1
                 indices = self.parse_comma_list(self.parse_expr, "RSQUARE")
                 expr = ArrayIndexExpr(loc=token.loc, array_expr=expr, indices=indices)
             else:
@@ -190,7 +188,8 @@ class Parser:
         return node_class(loc=keyword.loc, bindings=bindings, body=body)
 
     def parse_primary(self):
-        token = self.peek()
+        tokens = self.tokens
+        token = tokens[self.pos]
         match token.type:
             case "INTVAL":
                 self.pos += 1
@@ -198,6 +197,18 @@ class Parser:
                 if value > 2**63-1 or value < -2**63: # JPL valid integer range is [-2^63, 2^63-1]
                     self.fail(token.loc, ErrorType.MALFORMED_INTEGER)
                 return IntExpr(loc=token.loc, value=value)
+            case "VARIABLE":
+                self.pos += 1
+                next_token = tokens[self.pos]
+                if next_token.type == "LPAREN":
+                    self.pos += 1
+                    args = self.parse_comma_list(self.parse_expr, "RPAREN")
+                    return CallExpr(loc=token.loc, function_name=token.substring, args=args)
+                if next_token.type == "LCURLY":
+                    self.pos += 1
+                    fields = self.parse_comma_list(self.parse_expr, "RCURLY")
+                    return StructLiteralExpr(loc=token.loc, struct_name=token.substring, fields=fields)
+                return VarExpr(loc=token.loc, name=token.substring)
             case "FLOATVAL":
                 self.pos += 1
                 value = float(token.substring)
@@ -210,18 +221,6 @@ class Parser:
             case "FALSE":
                 self.pos += 1
                 return FalseExpr(loc=token.loc)
-            case "VARIABLE":
-                self.advance()
-                next_token = self.peek()
-                if next_token.type == "LPAREN":
-                    self.pos += 1
-                    args = self.parse_comma_list(self.parse_expr, "RPAREN")
-                    return CallExpr(loc=token.loc, function_name=token.substring, args=args)
-                if next_token.type == "LCURLY":
-                    self.pos += 1
-                    fields = self.parse_comma_list(self.parse_expr, "RCURLY")
-                    return StructLiteralExpr(loc=token.loc, struct_name=token.substring, fields=fields)
-                return VarExpr(loc=token.loc, name=token.substring)
             case "VOID":
                 self.pos += 1
                 return VoidExpr(loc=token.loc)
