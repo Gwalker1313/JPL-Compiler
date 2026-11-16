@@ -1,8 +1,9 @@
 import sys
 import gc
+from source_file import SourceFile
 from lexer import Lexer
 from parser import Parser
-from source_file import SourceFile
+from typechecker import TypeChecker
 
 # Default recursion limit is 1000 and we can
 # pretty easily go past that on accident.
@@ -35,6 +36,17 @@ def print_AST(ast):
     Prints all nodes in an ast as 
     S-expressionsto jpl spec for the 
     -p flag.
+    """
+    with open('../output.txt', 'w') as file:
+        output = ""
+        for node in ast.commands:
+            output += str(node) + "\n"
+        file.write(output)
+    file.close()
+    return output
+
+def print_checked_AST(ast):
+    """
     """
     with open('../output.txt', 'w') as file:
         output = ""
@@ -78,6 +90,12 @@ def main():
     if "-p" in flags:
         ast_string = print_AST(ast)
         print(ast_string + "Compilation succeeded: parsing complete", flush=True)
+        return
+    typechecker = TypeChecker(source_program)
+    typechecker.typecheck(ast)
+    if "-t" in flags:
+        type_checked_string = print_checked_AST(ast)
+        print(ast_string + "Compilation succeeded: type-checking complete", flush=True)
         return
 
 
