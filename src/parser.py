@@ -34,9 +34,15 @@ class Parser:
     # ------------------------- Error reporting and token management -------------------------
 
     def peek(self):
+        """
+        Returns the current token without consuming it.
+        """
         return self.tokens[self.pos]
 
     def advance(self):
+        """
+        Consumes the current token and returns it.
+        """
         tok = self.tokens[self.pos]
         self.pos += 1
         return tok
@@ -54,6 +60,11 @@ class Parser:
         parser_error(self.errors)
 
     def expect(self, type_name, error_code):
+        """
+        Consumes and returns the current token if its type is `type_name`
+        (e.g. "COLON"). Otherwise reports `error_code` at that token and
+        exits, so a normal return always means the token matched.
+        """
         token = self.peek()
         if token.type != type_name:
             self.fail(token.loc, error_code)
