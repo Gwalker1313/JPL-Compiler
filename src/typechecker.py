@@ -1,5 +1,5 @@
 from ast_nodes import *
-from errors import Error, parser_error
+from errors import Error, type_checker_error
 from errortype import Type as ErrorType
 
 class TypeChecker:
