@@ -95,7 +95,7 @@ def main():
     typechecker.typecheck(ast)
     if "-t" in flags:
         type_checked_string = print_checked_AST(ast)
-        print(ast_string + "Compilation succeeded: type-checking complete", flush=True)
+        print(type_checked_string + "Compilation succeeded: type-checking complete", flush=True)
         return
 
 
