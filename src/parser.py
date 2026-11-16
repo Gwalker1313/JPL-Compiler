@@ -390,7 +390,7 @@ class Parser:
 
     def parse_array_type(self, element_type):
         """
-        Parses an array type from a list of tokens and returns an ArrayTypeNode.
+        Parses an array type from a list of tokens and returns an ArrayType.
         """
         if self.peek().type == "LSQUARE":
             loc = self.advance().loc
