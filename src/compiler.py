@@ -92,9 +92,9 @@ def main():
         print(ast_string + "Compilation succeeded: parsing complete", flush=True)
         return
     typechecker = TypeChecker(source_program)
-    typechecker.typecheck(ast)
+    checked_ast = typechecker.typecheck(ast)
     if "-t" in flags:
-        type_checked_string = print_checked_AST(ast)
+        type_checked_string = print_checked_AST(checked_ast)
         print(type_checked_string + "Compilation succeeded: type-checking complete", flush=True)
         return
 

@@ -7,6 +7,7 @@ __pycache__
 .DS_Store
 jplc
 jplc-linux
+runtime
 rt
 grader
 examples

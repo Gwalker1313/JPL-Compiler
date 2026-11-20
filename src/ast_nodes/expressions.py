@@ -1,9 +1,10 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from ast_nodes.base import Node, sexp
+from ast_nodes.types import TypeNode
 
 @dataclass
 class Expr(Node):
-    loc: int
+    type: TypeNode = field(default=None, init=False)
 
 # Literals
 @dataclass
@@ -13,7 +14,8 @@ class IntExpr(Expr):
 class FloatExpr(Expr):
     value: float
     def __str__(self):
-            return f"({type(self).__name__} {int(self.value)})"
+            parts = [type(self).__name__, sexp(self.type), str(int(self.value))]
+            return "(" + " ".join(p for p in parts if p) + ")"
 @dataclass
 class TrueExpr(Expr): pass
 @dataclass
