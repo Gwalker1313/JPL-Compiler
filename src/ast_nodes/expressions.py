@@ -31,9 +31,6 @@ class VarExpr(Expr):
 class StructLiteralExpr(Expr):
     struct_name: str
     fields: list[Expr]
-    def __str__(self):
-        parts = ["StructLiteralExpr", self.struct_name, sexp(self.fields)]
-        return "(" + " ".join(p for p in parts if p) + ")"
 @dataclass
 class ArrayLiteralExpr(Expr):
     elements: list[Expr]
