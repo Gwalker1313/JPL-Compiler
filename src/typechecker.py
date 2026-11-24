@@ -4,33 +4,26 @@ from errortype import Type as ErrorType
 from environment import Environment, Variable, Function, Struct
 from jpl_builtins import INT, BOOL, FLOAT, VOID, RGBA_IMAGE, install_builtins
 
-class TypeChecker:
+def same_type(a, b):
     """
-    Checks that a program is well typed and records the type of every
-    expression on its AST node, so later passes can rely on `node.type`.
+    Returns whether two types are the same type.
+    """
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, ArrayType):
+        return a.rank == b.rank and same_type(a.element_type, b.element_type)
+    if isinstance(a, StructType):
+        return a.name == b.name
+    return True
 
-    The checker is one recursive pass over the tree, in program order.
-    Because a name has to be bound before it is used, checking in order
-    gives that rule for free. It follows the same conventions as the parser:
-      - `check_*` methods for expressions return the type of the expression
-        (which `check_expr` also stores on the node), and the methods for
-        statements and commands return nothing.
-      - Every error is reported through `fail`, which prints it and exits,
-        so checking stops at the first error.
-    Types are the AST's own type nodes, compared with `==`, which ignores
-    source positions.
-    """
-    NUMERIC = (INT, FLOAT)
+class TypeChecker:
+    NUMERIC = (IntType, FloatType)
     ARITHMETIC = frozenset(("+", "-", "*", "/", "%"))
     COMPARISON = frozenset(("<", ">", "<=", ">="))
     EQUALITY = frozenset(("==", "!="))
     LOGICAL = frozenset(("&&", "||"))
 
     def __init__(self, source_program):
-        """
-        Takes in the SourceFile being checked, which is only used to turn
-        a position into a line and column when an error is reported.
-        """
         self.source_program = source_program
         self.errors = []
         self.env = Environment()
@@ -174,7 +167,7 @@ class TypeChecker:
         if len(node.fields) != len(field_types):
             self.fail(node.loc, ErrorType.WRONG_FIELD_COUNT)
         for value, field_type in zip(node.fields, field_types):
-            if self.check_expr(value) != field_type:
+            if not same_type(self.check_expr(value), field_type):
                 self.fail(value.loc, ErrorType.FIELD_TYPE_MISMATCH)
         return StructType(loc=node.loc, name=node.struct_name)
 
@@ -187,15 +180,15 @@ class TypeChecker:
             self.fail(node.loc, ErrorType.EMPTY_ARRAY_LITERAL)
         element_type = self.check_expr(node.elements[0])
         for element in node.elements[1:]:
-            if self.check_expr(element) != element_type:
+            if not same_type(self.check_expr(element), element_type):
                 self.fail(element.loc, ErrorType.ARRAY_ELEMENT_MISMATCH)
         return ArrayType(loc=node.loc, element_type=element_type, rank=1)
 
     def check_unop_expr(self, node):
         operand_type = self.check_expr(node.operand)
-        if node.op == "-" and operand_type in self.NUMERIC:
+        if node.op == "-" and isinstance(operand_type, self.NUMERIC):
             return operand_type
-        if node.op == "!" and operand_type == BOOL:
+        if node.op == "!" and isinstance(operand_type, BoolType):
             return BOOL
         self.fail(node.loc, ErrorType.INVALID_OPERAND_TYPE)
 
@@ -208,19 +201,19 @@ class TypeChecker:
         """
         left = self.check_expr(node.left)
         right = self.check_expr(node.right)
-        if left != right:
+        if not same_type(left, right):
             self.fail(node.loc, ErrorType.MIXED_OPERAND_TYPES)
         if node.op in self.ARITHMETIC:
-            if left in self.NUMERIC:
+            if isinstance(left, self.NUMERIC):
                 return left
         elif node.op in self.COMPARISON:
-            if left in self.NUMERIC:
+            if isinstance(left, self.NUMERIC):
                 return BOOL
         elif node.op in self.EQUALITY:
-            if left in self.NUMERIC or left == BOOL:
+            if isinstance(left, self.NUMERIC + (BoolType,)):
                 return BOOL
         elif node.op in self.LOGICAL:
-            if left == BOOL:
+            if isinstance(left, BoolType):
                 return BOOL
         self.fail(node.loc, ErrorType.INVALID_OPERAND_TYPE)
 
@@ -242,17 +235,17 @@ class TypeChecker:
         if not isinstance(array_type, ArrayType):
             self.fail(node.loc, ErrorType.NOT_AN_ARRAY)
         for index in node.indices:
-            if self.check_expr(index) != INT:
+            if not isinstance(self.check_expr(index), IntType):
                 self.fail(index.loc, ErrorType.EXPECTED_INT)
         if len(node.indices) != array_type.rank:
             self.fail(node.loc, ErrorType.RANK_MISMATCH)
         return array_type.element_type
 
     def check_if_expr(self, node):
-        if self.check_expr(node.condition) != BOOL:
+        if not isinstance(self.check_expr(node.condition), BoolType):
             self.fail(node.condition.loc, ErrorType.EXPECTED_BOOL)
         then_type = self.check_expr(node.then_branch)
-        if self.check_expr(node.else_branch) != then_type:
+        if not same_type(self.check_expr(node.else_branch), then_type):
             self.fail(node.loc, ErrorType.BRANCH_TYPE_MISMATCH)
         return then_type
 
@@ -266,7 +259,7 @@ class TypeChecker:
         if not node.bindings:
             self.fail(node.loc, ErrorType.EMPTY_LOOP_BINDINGS)
         for binding in node.bindings:
-            if self.check_expr(binding.bound) != INT:
+            if not isinstance(self.check_expr(binding.bound), IntType):
                 self.fail(binding.bound.loc, ErrorType.EXPECTED_INT)
         self.env.push()
         for binding in node.bindings:
@@ -286,7 +279,7 @@ class TypeChecker:
 
     def check_sum_loop_expr(self, node):
         body_type = self.check_loop_body(node)
-        if body_type not in self.NUMERIC:
+        if not isinstance(body_type, self.NUMERIC):
             self.fail(node.body.loc, ErrorType.INVALID_OPERAND_TYPE)
         return body_type
 
@@ -304,7 +297,7 @@ class TypeChecker:
         if len(node.args) != len(entry.params):
             self.fail(node.loc, ErrorType.WRONG_ARGUMENT_COUNT)
         for argument, param_type in zip(node.args, entry.params):
-            if self.check_expr(argument) != param_type:
+            if not same_type(self.check_expr(argument), param_type):
                 self.fail(argument.loc, ErrorType.ARGUMENT_TYPE_MISMATCH)
         return entry.return_type
 
@@ -322,13 +315,13 @@ class TypeChecker:
         """
         Checks both the `assert` command and the `assert` statement.
         """
-        if self.check_expr(node.expr) != BOOL:
+        if not isinstance(self.check_expr(node.expr), BoolType):
             self.fail(node.expr.loc, ErrorType.EXPECTED_BOOL)
 
     # ----------------------------------- Statement checkers -----------------------------------
 
     def check_return_stmt(self, node):
-        if self.check_expr(node.expr) != self.return_type:
+        if not same_type(self.check_expr(node.expr), self.return_type):
             self.fail(node.loc, ErrorType.RETURN_TYPE_MISMATCH)
         self.saw_return = True
 
@@ -342,7 +335,7 @@ class TypeChecker:
         self.bind_lvalue(node.argument, RGBA_IMAGE)
 
     def check_write_cmd(self, node):
-        if self.check_expr(node.expr) != RGBA_IMAGE:
+        if not same_type(self.check_expr(node.expr), RGBA_IMAGE):
             self.fail(node.expr.loc, ErrorType.EXPECTED_IMAGE)
 
     def check_struct_cmd(self, node):
@@ -391,7 +384,7 @@ class TypeChecker:
         self.saw_return = False
         for statement in node.body:
             self._statement_checkers[type(statement)](statement)
-        if self.return_type != VOID and not self.saw_return:
+        if not isinstance(self.return_type, VoidType) and not self.saw_return:
             self.fail(node.loc, ErrorType.MISSING_RETURN)
         self.return_type = None
         self.env.pop()
