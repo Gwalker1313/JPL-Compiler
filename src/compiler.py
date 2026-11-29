@@ -1,9 +1,14 @@
 import sys
 import gc
+import subprocess
+import os
+from pathlib import Path
 from source_file import SourceFile
 from lexer import Lexer
 from parser import Parser
 from typechecker import TypeChecker
+from spirv_gpu import emit_gpu_artifacts
+from llvm_backend import LLVMBackend, LLVMBackendError
 
 # Default recursion limit is 1000 and we can
 # pretty easily go past that on accident.
@@ -96,6 +101,44 @@ def main():
     if "-t" in flags:
         type_checked_string = print_checked_AST(checked_ast)
         print(type_checked_string + "Compilation succeeded: type-checking complete", flush=True)
+        return
+
+    if "-g" in flags:
+        output_dir, descriptors = emit_gpu_artifacts(checked_ast, files[0])
+        eligible = sum(descriptor.eligible for descriptor in descriptors)
+        print(f"GPU manifest: {output_dir / 'manifest.json'} "
+              f"({eligible}/{len(descriptors)} kernels emitted)", flush=True)
+        return
+
+    if "-c" in flags:
+        try:
+            llvm_ir = LLVMBackend().program(checked_ast)
+        except LLVMBackendError as error:
+            print(f"Compilation failed: {error}", flush=True)
+            return
+        source_path = Path(files[0])
+        ir_path = source_path.with_suffix(".ll")
+        bitcode_path = source_path.with_suffix(".bc")
+        object_path = source_path.with_suffix(".o")
+        executable_path = source_path.with_suffix("")
+        ir_path.write_text(llvm_ir, encoding="utf-8")
+        clang = os.environ.get("CC", "clang")
+        command = ["/opt/homebrew/opt/llvm/bin/llvm-as", str(ir_path), "-o", str(bitcode_path)]
+        lower = ["/opt/homebrew/opt/llvm/bin/llc", "-mtriple=x86_64-apple-macosx14.0.0",
+                 "-filetype=obj", str(bitcode_path), "-o", str(object_path)]
+        link = [clang, "-arch", "x86_64", str(object_path), "runtime/runtime.a",
+                "-lz", "-lm", "-o", str(executable_path)]
+        try:
+            subprocess.run(command, check=True)
+            subprocess.run(lower, check=True)
+            subprocess.run(link, check=True)
+        except (OSError, subprocess.CalledProcessError):
+            print("Compilation failed: C compiler/linker invocation failed", flush=True)
+            return
+        if "-k" not in flags:
+            for temporary_path in (ir_path, bitcode_path, object_path):
+                temporary_path.unlink(missing_ok=True)
+        print(f"Compilation succeeded: {executable_path}", flush=True)
         return
 
 
