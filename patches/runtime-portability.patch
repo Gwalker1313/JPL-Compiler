@@ -55,11 +55,10 @@ new file mode 100644
 index 0000000..0000000
 --- /dev/null
 +++ b/CMakeLists.txt
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,9 @@
 +find_package(PNG REQUIRED)
 +
 +add_library(jpl_runtime STATIC runtime.c pngstuff.c)
-+set_target_properties(jpl_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 +target_include_directories(jpl_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 +target_link_libraries(jpl_runtime PUBLIC PNG::PNG)
 +if(NOT WIN32)

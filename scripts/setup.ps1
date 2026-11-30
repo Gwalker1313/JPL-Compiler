@@ -13,12 +13,22 @@ if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
 & git submodule update --init --recursive
 if ($LASTEXITCODE -ne 0) { throw 'Failed to initialize runtime submodule' }
 $runtimePatch = Join-Path $repoRoot 'patches\runtime-portability.patch'
-& git -C runtime apply --reverse --check $runtimePatch 2>$null
-if ($LASTEXITCODE -ne 0) {
+$runtimeCMake = Join-Path $repoRoot 'runtime\CMakeLists.txt'
+$baseRuntimePresent = (Test-Path $runtimeCMake) -and
+  (Select-String -Path $runtimeCMake -SimpleMatch 'add_library(jpl_runtime STATIC runtime.c pngstuff.c)' -Quiet)
+if (-not $baseRuntimePresent) {
   & git -C runtime apply --check $runtimePatch
   if ($LASTEXITCODE -ne 0) { throw 'Runtime portability patch no longer applies' }
   & git -C runtime apply $runtimePatch
   if ($LASTEXITCODE -ne 0) { throw 'Failed to apply runtime portability patch' }
+}
+$runtimePicPatch = Join-Path $repoRoot 'patches\runtime-pic.patch'
+$picRuntimePresent = (Select-String -Path $runtimeCMake -SimpleMatch 'POSITION_INDEPENDENT_CODE ON' -Quiet)
+if (-not $picRuntimePresent) {
+  & git -C runtime apply --check $runtimePicPatch
+  if ($LASTEXITCODE -ne 0) { throw 'Runtime PIC patch no longer applies' }
+  & git -C runtime apply $runtimePicPatch
+  if ($LASTEXITCODE -ne 0) { throw 'Failed to apply runtime PIC patch' }
 }
 cmake -S . -B build -DJPL_BUILD_GPU=ON
 cmake --build build --config Release

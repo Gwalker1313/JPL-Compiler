@@ -13,10 +13,14 @@ command -v llc >/dev/null
 command -v git >/dev/null
 
 git submodule update --init --recursive
-runtime_patch="$repo_root/patches/runtime-portability.patch"
-if ! git -C runtime apply --reverse --check "$runtime_patch" >/dev/null 2>&1; then
-  git -C runtime apply --check "$runtime_patch"
-  git -C runtime apply "$runtime_patch"
+runtime_cmake=runtime/CMakeLists.txt
+if ! test -f "$runtime_cmake" || ! grep -Fq 'add_library(jpl_runtime STATIC runtime.c pngstuff.c)' "$runtime_cmake"; then
+  git -C runtime apply --check "$repo_root/patches/runtime-portability.patch"
+  git -C runtime apply "$repo_root/patches/runtime-portability.patch"
+fi
+if ! grep -Fq 'POSITION_INDEPENDENT_CODE ON' "$runtime_cmake"; then
+  git -C runtime apply --check "$repo_root/patches/runtime-pic.patch"
+  git -C runtime apply "$repo_root/patches/runtime-pic.patch"
 fi
 
 cmake_args='-DJPL_BUILD_GPU=ON'
