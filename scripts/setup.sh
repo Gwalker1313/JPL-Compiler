@@ -22,6 +22,10 @@ if ! grep -Fq 'POSITION_INDEPENDENT_CODE ON' "$runtime_cmake"; then
   git -C runtime apply --check "$repo_root/patches/runtime-pic.patch"
   git -C runtime apply "$repo_root/patches/runtime-pic.patch"
 fi
+if ! grep -Fq 'size_t align_type(uint8_t t)' runtime/runtime.c; then
+  git -C runtime apply --check "$repo_root/patches/runtime-aggregate-show.patch"
+  git -C runtime apply "$repo_root/patches/runtime-aggregate-show.patch"
+fi
 
 cmake_args='-DJPL_BUILD_GPU=ON'
 if [ "$(uname -s)" = Darwin ]; then

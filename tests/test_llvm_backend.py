@@ -62,6 +62,48 @@ class LLVMBackendTests(unittest.TestCase):
             ir = source.with_suffix(".ll").read_text(encoding="utf-8")
             self.assertIn("@jpl_gpu_dispatch_f64_unary_file", ir)
 
+    def test_struct_arrays_nested_arrays_and_padded_aggregate_layout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "aggregate.jpl"
+            source.write_text(
+                "struct entry {\n"
+                "  enabled : bool\n"
+                "  value : int\n"
+                "  payload : int[]\n"
+                "}\n"
+                "let entries = array[i : 3] entry{i % 2 == 0, i * 10, [i, i + 1]}\n"
+                "let matrix = [[1, 2], [3, 4]]\n"
+                "show entries\n"
+                "show entries[1].value\n"
+                "show entries[2].payload\n"
+                "show matrix\n", encoding="utf-8")
+            result = subprocess.run([sys.executable, str(ROOT / "src" / "compiler.py"),
+                                     "-c", "-k", str(source)], cwd=ROOT, text=True,
+                                    capture_output=True, check=True)
+            self.assertIn("Compilation succeeded", result.stdout)
+            ir = source.with_suffix(".ll").read_text(encoding="utf-8")
+            self.assertIn("%struct.entry = type {i1, i64, {i64, ptr}}", ir)
+            self.assertIn("ptrtoint ptr", ir)
+            output = subprocess.run(["arch", "-x86_64", str(source.with_suffix(""))],
+                                    text=True, capture_output=True, check=True)
+            self.assertEqual(output.stdout,
+                             "[{true, 0, [0, 1]}, {false, 10, [1, 2]}, {true, 20, [2, 3]}]\n"
+                             "10\n[2, 3]\n[[1, 2], [3, 4]]\n")
+
+    def test_void_function_calls_and_void_show(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "void.jpl"
+            source.write_text(
+                "fn note() : void {\n"
+                "}\n"
+                "show note()\n"
+                "show if true then void else void\n", encoding="utf-8")
+            subprocess.run([sys.executable, str(ROOT / "src" / "compiler.py"),
+                            "-c", str(source)], cwd=ROOT, check=True)
+            output = subprocess.run(["arch", "-x86_64", str(source.with_suffix(""))],
+                                    text=True, capture_output=True, check=True)
+            self.assertEqual(output.stdout, "void\nvoid\n")
+
 
 if __name__ == "__main__":
     unittest.main()

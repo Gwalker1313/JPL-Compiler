@@ -28,7 +28,9 @@ __pycache__
 /test4
 /benchmark
 /gpu_benchmark
+/compiler
 /tests/args
+/tests/aggregate_cpu
 /tests/array2_loop
 /tests/array_function
 /tests/array_literal

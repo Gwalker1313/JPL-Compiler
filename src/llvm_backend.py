@@ -20,10 +20,15 @@ class LLVMBackend:
             return '{' + ', '.join(['i64'] * t.rank + ['ptr']) + '}'
         raise LLVMBackendError(f'unsupported CPU type: {type(t).__name__}')
     def showtyp(self, t):
+        if isinstance(t, VoidType): return '(VoidType)'
         if isinstance(t, IntType): return '(IntType)'
         if isinstance(t, FloatType): return '(FloatType)'
         if isinstance(t, BoolType): return '(BoolType)'
         if isinstance(t, ArrayType): return f'(ArrayType {self.showtyp(t.element_type)} {t.rank})'
+        if isinstance(t, StructType):
+            fields = self.structs.get(t.name)
+            if fields is None: raise LLVMBackendError(f'unknown struct type: {t.name}')
+            return '(TupleType ' + ' '.join(self.showtyp(field_type) for _, field_type in fields) + ')'
         raise LLVMBackendError(f'cannot show {type(t).__name__}')
     def string(self, text):
         raw=text.encode()+b'\0'; n=f'@.str.{self.g}'; self.g+=1
@@ -35,7 +40,8 @@ class LLVMBackend:
             if isinstance(cmd, StructCmd): self.structs[cmd.name]=cmd.fields
         for cmd in program.commands:
             if isinstance(cmd,FnCmd): self.function(cmd.name,cmd.params,cmd.return_type,cmd.body)
-        self.function('jpl_main_impl',[],None,[x for x in program.commands if not isinstance(x,FnCmd)], True)
+        self.function('jpl_main_impl',[],None,[x for x in program.commands
+                                                if not isinstance(x,(FnCmd,StructCmd))], True)
         shutdown = '  call void @jpl_gpu_shutdown()\n' if self.gpu_enabled else ''
         self.functions.append('''define void @jpl_main(ptr byval({i64, ptr, i64, i64, i64}) align 8 %actual) {
 entry:
@@ -57,13 +63,15 @@ entry:
                            'declare ptr @jpl_gpu_dispatch_f64_unary_file(ptr, i32, ptr, i64)',
                            'declare void @jpl_gpu_shutdown()']
                           if self.gpu_enabled else [])
-        pre=[f'target triple = "{self.target_triple}"',*structs,'declare void @fail_assertion(ptr)','declare ptr @jpl_alloc(i64)',*gpu_declarations,'declare void @show(ptr, ptr)','declare void @print(ptr)','declare double @get_time()','declare void @print_time(double)','declare {i64, i64, ptr} @read_image(ptr)','declare void @write_image({i64, i64, ptr}, ptr)',*(f'declare double @{name}(double)' for name in math),'declare double @pow(double, double)','declare double @atan2(double, double)','declare i64 @to_int(double)','declare double @to_float(i64)','']
+        pre=[f'target triple = "{self.target_triple}"',*structs,'declare void @fail_assertion(ptr)','declare ptr @jpl_alloc(i64)',*gpu_declarations,'declare void @show(ptr, ptr)','declare void @print(ptr)','declare double @get_time()','declare void @print_time(double)','declare void @read_image(ptr sret({i64, i64, ptr}) align 8, ptr)','declare void @write_image({i64, i64, ptr}, ptr)',*(f'declare double @{name}(double)' for name in math),'declare double @pow(double, double)','declare double @atan2(double, double)','declare i64 @to_int(double)','declare double @to_float(i64)','']
         return '\n'.join(pre+self.globals+['']+self.functions)+'\n'
     def function(self,name,params,result,body,main=False):
         f=_Function(self,name,params,result,main)
         for stmt in body: f.stmt(stmt)
         if main: f.emit('ret void')
-        elif not f.returned: raise LLVMBackendError(f"function '{name}' has no return")
+        elif not f.returned:
+            if isinstance(result, VoidType): f.emit('ret void')
+            else: raise LLVMBackendError(f"function '{name}' has no return")
         self.functions.append(f.render())
 
 class _Function:
@@ -86,8 +94,25 @@ class _Function:
         n,l=self.b.string(text); v=self.tmp(); self.emit(f'{v} = getelementptr inbounds [{l} x i8], ptr {n}, i64 0, i64 0'); return v
     def strptr_placeholder(self,name,length):
         value=self.tmp(); self.emit(f'{value} = getelementptr inbounds [{length} x i8], ptr {name}, i64 0, i64 0'); return value
+    def allocation_bytes(self, count, element_type):
+        """Return an i64 byte count using LLVM's target ABI layout.
+
+        Arrays store values consecutively.  Asking LLVM for the distance
+        between two hypothetical elements keeps structures, nested array
+        descriptors, padding, and future target triples correct without
+        duplicating the platform data layout in Python.
+        """
+        end = self.tmp()
+        self.emit(f'{end} = getelementptr {element_type}, ptr null, i64 1')
+        stride = self.tmp()
+        self.emit(f'{stride} = ptrtoint ptr {end} to i64')
+        total = self.tmp()
+        self.emit(f'{total} = mul i64 {count}, {stride}')
+        return total
     def fail_guard(self,cond,message):
         ok=self.block('ok'); bad=self.block('fail'); self.emit(f'br i1 {cond}, label %{ok}, label %{bad}'); self.lines.append(bad+':'); self.emit(f'call void @fail_assertion(ptr {self.strptr(message)})'); self.emit('unreachable'); self.lines.append(ok+':'); return ok
+    def current_block(self):
+        return next((line[:-1] for line in reversed(self.lines) if line.endswith(':')), 'entry')
     def expr(self,x):
         if isinstance(x,IntExpr): return 'i64',str(x.value)
         if isinstance(x,FloatExpr): return 'double',x.value.hex()
@@ -96,11 +121,13 @@ class _Function:
         if isinstance(x,VoidExpr): return 'void',None
         if isinstance(x,VarExpr): return self.val[x.name]
         if isinstance(x,ArrayLiteralExpr):
-            if x.type.rank != 1: raise LLVMBackendError('nested array literals are not lowered yet')
-            element_type=self.b.typ(x.type.element_type); count=len(x.elements); data=self.tmp(); self.emit(f'{data} = call ptr @jpl_alloc(i64 {count * (8 if element_type != "i1" else 1)})')
+            element_type=self.b.typ(x.type.element_type); count=len(x.elements)
+            bytes=self.allocation_bytes(count, element_type)
+            data=self.tmp(); self.emit(f'{data} = call ptr @jpl_alloc(i64 {bytes})')
             for index,element in enumerate(x.elements):
                 _,value=self.expr(element); pointer=self.tmp(); self.emit(f'{pointer} = getelementptr {element_type}, ptr {data}, i64 {index}'); self.emit(f'store {element_type} {value}, ptr {pointer}')
-            aggregate=self.tmp(); self.emit(f'{aggregate} = insertvalue {{i64, ptr}} poison, i64 {count}, 0'); result=self.tmp(); self.emit(f'{result} = insertvalue {{i64, ptr}} {aggregate}, ptr {data}, 1'); return '{i64, ptr}',result
+            result_type=self.b.typ(x.type)
+            aggregate=self.tmp(); self.emit(f'{aggregate} = insertvalue {result_type} poison, i64 {count}, 0'); result=self.tmp(); self.emit(f'{result} = insertvalue {result_type} {aggregate}, ptr {data}, 1'); return result_type,result
         if isinstance(x,StructLiteralExpr):
             result_type=self.b.typ(x.type); aggregate='poison'
             for index,field in enumerate(x.fields):
@@ -114,18 +141,27 @@ class _Function:
             else: self.emit(f'{r} = xor i1 {v}, true')
             return t,r
         if isinstance(x,BinopExpr):
-            t,a=self.expr(x.left); _,b=self.expr(x.right); r=self.tmp()
+            t,a=self.expr(x.left)
+            if x.op in ('&&','||'):
+                left_exit=self.current_block(); right,end=self.block('logicalright'),self.block('logicalend')
+                if x.op == '&&': self.emit(f'br i1 {a}, label %{right}, label %{end}')
+                else: self.emit(f'br i1 {a}, label %{end}, label %{right}')
+                self.lines.append(right+':'); _,b=self.expr(x.right); right_exit=self.current_block(); self.emit(f'br label %{end}')
+                self.lines.append(end+':'); r=self.tmp(); initial='false' if x.op == '&&' else 'true'; self.emit(f'{r} = phi i1 [{initial}, %{left_exit}], [{b}, %{right_exit}]')
+                return 'i1',r
+            _,b=self.expr(x.right); r=self.tmp()
             if x.op in ('/','%') and t=='i64':
                 c=self.tmp(); self.emit(f'{c} = icmp ne i64 {b}, 0'); self.fail_guard(c,'division by zero')
             if x.op in '+-*/%':
                 io={'+':'add','-':'sub','*':'mul','/':'sdiv','%':'srem'}; fo={'+':'fadd','-':'fsub','*':'fmul','/':'fdiv','%':'frem'}; self.emit(f'{r} = {(io if t=="i64" else fo)[x.op]} {t} {a}, {b}'); return t,r
-            if x.op in ('&&','||'): self.emit(f'{r} = {"and" if x.op=="&&" else "or"} i1 {a}, {b}'); return 'i1',r
             m={'<':'slt','>':'sgt','<=':'sle','>=':'sge','==':'eq','!=':'ne'}[x.op]
             if t=='double': self.emit(f'{r} = fcmp { {"slt":"olt", "sgt":"ogt", "sle":"ole", "sge":"oge", "eq":"oeq", "ne":"one"}[m] } double {a}, {b}')
             else: self.emit(f'{r} = icmp {m} {t} {a}, {b}')
             return 'i1',r
         if isinstance(x,IfExpr):
-            _,c=self.expr(x.condition); yes,no,yes_exit,no_exit,end=self.block('then'),self.block('else'),self.block('thenend'),self.block('elseend'),self.block('ifend'); self.emit(f'br i1 {c}, label %{yes}, label %{no}'); self.lines.append(yes+':'); t,a=self.expr(x.then_branch); self.emit(f'br label %{yes_exit}'); self.lines.append(yes_exit+':'); self.emit(f'br label %{end}'); self.lines.append(no+':'); _,d=self.expr(x.else_branch); self.emit(f'br label %{no_exit}'); self.lines.append(no_exit+':'); self.emit(f'br label %{end}'); self.lines.append(end+':'); r=self.tmp(); self.emit(f'{r} = phi {t} [{a}, %{yes_exit}], [{d}, %{no_exit}]'); return t,r
+            _,c=self.expr(x.condition); yes,no,yes_exit,no_exit,end=self.block('then'),self.block('else'),self.block('thenend'),self.block('elseend'),self.block('ifend'); self.emit(f'br i1 {c}, label %{yes}, label %{no}'); self.lines.append(yes+':'); t,a=self.expr(x.then_branch); self.emit(f'br label %{yes_exit}'); self.lines.append(yes_exit+':'); self.emit(f'br label %{end}'); self.lines.append(no+':'); _,d=self.expr(x.else_branch); self.emit(f'br label %{no_exit}'); self.lines.append(no_exit+':'); self.emit(f'br label %{end}'); self.lines.append(end+':')
+            if t == 'void': return t,None
+            r=self.tmp(); self.emit(f'{r} = phi {t} [{a}, %{yes_exit}], [{d}, %{no_exit}]'); return t,r
         if isinstance(x,ArrayLoopExpr):
             bounds=[]
             for binding in x.bindings:
@@ -133,7 +169,7 @@ class _Function:
             count='1'
             for bound in bounds:
                 product=self.tmp(); self.emit(f'{product} = mul i64 {count}, {bound}'); count=product
-            element_type=self.b.typ(x.body.type); bytes=self.tmp(); self.emit(f'{bytes} = mul i64 {count}, {8 if element_type != "i1" else 1}')
+            element_type=self.b.typ(x.body.type); bytes=self.allocation_bytes(count, element_type)
             gpu = self.b.gpu_enabled and hasattr(x, 'gpu_kernel_id') and len(x.bindings) == 1 and element_type in ('i64', 'double')
             if gpu:
                 path,path_length=self.b.kernel_path(x.gpu_kernel_id); path_ptr=self.strptr_placeholder(path, path_length); count32=self.tmp(); self.emit(f'{count32} = trunc i64 {count} to i32'); gpu_data=self.tmp(); input_name=getattr(x, 'gpu_input_name', None)
@@ -183,13 +219,24 @@ class _Function:
                 else: flat=index
             data=self.tmp(); self.emit(f'{data} = extractvalue {t} {array}, {rank}'); result_type=self.b.typ(x.type); pointer=self.tmp(); self.emit(f'{pointer} = getelementptr {result_type}, ptr {data}, i64 {flat}'); value=self.tmp(); self.emit(f'{value} = load {result_type}, ptr {pointer}'); return result_type,value
         if isinstance(x,CallExpr):
-            args=[self.expr(a) for a in x.args]; t=self.b.typ(x.type); r=self.tmp(); self.emit(f'{r} = call {t} @{x.function_name}({", ".join(a+" "+v for a,v in args)})'); return t,r
+            args=[self.expr(a) for a in x.args]; t=self.b.typ(x.type)
+            call=f'call {t} @{x.function_name}({", ".join(a+" "+v for a,v in args)})'
+            if t == 'void': self.emit(call); return t,None
+            r=self.tmp(); self.emit(f'{r} = {call}'); return t,r
         raise LLVMBackendError(f'unsupported CPU expression: {type(x).__name__}')
     def stmt(self,x):
+        if isinstance(x, StructCmd):
+            # Struct declarations are collected before function lowering and
+            # become LLVM type declarations; they have no runtime effect.
+            return
         if isinstance(x, ReadCmd):
-            filename=self.strptr(x.filename.strip('"')); value=self.tmp(); self.emit(f'{value} = call {{i64, i64, ptr}} @read_image(ptr {filename})'); self.val[x.argument.name]=('{i64, i64, ptr}',value)
-            for index,name in enumerate(x.argument.dims):
-                dimension=self.tmp(); self.emit(f'{dimension} = extractvalue {{i64, i64, ptr}} {value}, {index}'); self.val[name]=('i64',dimension)
+            filename=self.strptr(x.filename.strip('"')); result_type='{i64, i64, ptr}'
+            result_ptr=self.tmp(); self.emit(f'{result_ptr} = alloca {result_type}')
+            self.emit(f'call void @read_image(ptr sret({result_type}) align 8 {result_ptr}, ptr {filename})')
+            value=self.tmp(); self.emit(f'{value} = load {result_type}, ptr {result_ptr}'); self.val[x.argument.name]=(result_type,value)
+            if isinstance(x.argument, ArrayLValue):
+                for index,name in enumerate(x.argument.dims):
+                    dimension=self.tmp(); self.emit(f'{dimension} = extractvalue {{i64, i64, ptr}} {value}, {index}'); self.val[name]=('i64',dimension)
             return
         if isinstance(x, WriteCmd):
             typ,value=self.expr(x.expr); filename=self.strptr(x.filename.strip('"')); self.emit(f'call void @write_image({typ} {value}, ptr {filename})'); return
@@ -204,7 +251,9 @@ class _Function:
         if isinstance(x,(AssertCmd,AssertStmt)):
             _,v=self.expr(x.expr); self.fail_guard(v,x.message.strip('"')); return
         if isinstance(x,ShowCmd):
-            t,v=self.expr(x.expr); p=self.tmp(); self.emit(f'{p} = alloca {t}'); self.emit(f'store {t} {v}, ptr {p}'); self.emit(f'call void @show(ptr {self.strptr(self.b.showtyp(x.expr.type))}, ptr {p})'); return
+            t,v=self.expr(x.expr)
+            if t == 'void': self.emit(f'call void @show(ptr {self.strptr(self.b.showtyp(x.expr.type))}, ptr null)'); return
+            p=self.tmp(); self.emit(f'{p} = alloca {t}'); self.emit(f'store {t} {v}, ptr {p}'); self.emit(f'call void @show(ptr {self.strptr(self.b.showtyp(x.expr.type))}, ptr {p})'); return
         if isinstance(x,PrintCmd): self.emit(f'call void @print(ptr {self.strptr(x.message.strip(chr(34)))})'); return
         if isinstance(x,ReturnStmt):
             t,v=self.expr(x.expr); self.emit('ret void' if t == 'void' else f'ret {t} {v}'); self.returned=True; return

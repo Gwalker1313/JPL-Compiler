@@ -30,6 +30,14 @@ if (-not $picRuntimePresent) {
   & git -C runtime apply $runtimePicPatch
   if ($LASTEXITCODE -ne 0) { throw 'Failed to apply runtime PIC patch' }
 }
+$runtimeAggregatePatch = Join-Path $repoRoot 'patches\runtime-aggregate-show.patch'
+$aggregateRuntimePresent = Select-String -Path (Join-Path $repoRoot 'runtime\runtime.c') -SimpleMatch 'size_t align_type(uint8_t t)' -Quiet
+if (-not $aggregateRuntimePresent) {
+  & git -C runtime apply --check $runtimeAggregatePatch
+  if ($LASTEXITCODE -ne 0) { throw 'Runtime aggregate-display patch no longer applies' }
+  & git -C runtime apply $runtimeAggregatePatch
+  if ($LASTEXITCODE -ne 0) { throw 'Failed to apply runtime aggregate-display patch' }
+}
 cmake -S . -B build -DJPL_BUILD_GPU=ON
 cmake --build build --config Release
 python -m py_compile src/compiler.py src/llvm_backend.py src/spirv_gpu.py

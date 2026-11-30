@@ -1,0 +1,72 @@
+diff --git a/runtime.c b/runtime.c
+--- a/runtime.c
++++ b/runtime.c
+@@ -263,11 +263,38 @@ uint8_t parse_type(char *type_str, char **new_type_str) {
+   return t;
+ }
+ 
++static size_t round_up(size_t value, size_t alignment) {
++  return (value + alignment - 1) / alignment * alignment;
++}
++
++size_t align_type(uint8_t t) {
++  switch (mem.data[t]) {
++  case VOID: return 1;
++  case BOOL: return 1;
++  case INT:
++  case FLOAT:
++  case ARRAY:
++  case NDARRAY:
++    return sizeof(int64_t);
++  default: {
++    int fields = (int) mem.data[t];
++    size_t alignment = 1;
++    for (int i = 0; i < fields; i++) {
++      size_t field_alignment = align_type(mem.data[t + i + 1]);
++      if (field_alignment > alignment) alignment = field_alignment;
++    }
++    return alignment;
++  }
++  }
++}
++
+ size_t size_type(uint8_t t) {
+-  int rank, fields, size;
++  int rank, fields;
+   switch (mem.data[t]) {
++  case VOID:
++    return 0;
+   case BOOL:
+-    return sizeof(int64_t);
++    return sizeof(bool);
+   case INT:
+     return sizeof(int64_t);
+   case FLOAT:
+@@ -279,11 +306,12 @@ size_t size_type(uint8_t t) {
+     return rank * sizeof(int64_t) + sizeof(void *);
+   default:
+     fields = (int) mem.data[t];
+-    size = 0;
++    size_t size = 0;
+     for (int i = 0; i < fields; i++) {
++      size = round_up(size, align_type(mem.data[t + i + 1]));
+       size += size_type(mem.data[t + i + 1]);
+     }
+-    return size;
++    return round_up(size, align_type(t));
+   }
+ }
+ 
+@@ -347,10 +375,11 @@ void show_type(uint8_t t, void *data) {
+   }
+   default: {
+     int fields = (int) mem.data[t];
+-    int offset = 0;
++    size_t offset = 0;
+     tprintf("{");
+     char *data_char = data;
+     for (int i = 0; i < fields; i++) {
++      offset = round_up(offset, align_type(mem.data[t + 1 + i]));
+       show_type(mem.data[t + 1 + i], data_char + offset);
+       offset += size_type(mem.data[t + 1 + i]);
+       if (i + 1 != fields) {

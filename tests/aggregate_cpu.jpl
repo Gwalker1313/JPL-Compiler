@@ -1,0 +1,12 @@
+struct entry {
+  enabled : bool
+  value : int
+  payload : int[]
+}
+
+let entries = array[i : 3] entry{i % 2 == 0, i * 10, [i, i + 1]}
+let matrix = [[1, 2], [3, 4]]
+show entries
+show entries[1].value
+show entries[2].payload
+show matrix
