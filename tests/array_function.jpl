@@ -1,0 +1,4 @@
+fn pick(values[N] : int[], i : int) : int {
+    return values[i]
+}
+show pick([7, 11, 13], 2)

@@ -3,8 +3,10 @@
 *.png
 __pycache__
 .DS_Store
-*.txt
-*.jpl
+
+# Scratch JPL programs created at the repository root.  Keep committed program
+# fixtures under examples/ or tests/ instead.
+/*.jpl
 
 # Compiler, CMake, and GPU build products.
 /build/
@@ -36,7 +38,6 @@ __pycache__
 /tests/sum_loop
 /tests/void_function
 
-runtime
 rt
 grader
 

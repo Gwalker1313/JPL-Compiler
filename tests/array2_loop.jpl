@@ -1,0 +1,2 @@
+let values = array [i : 2, j : 3] i * 10 + j
+show values

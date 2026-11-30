@@ -1,0 +1,67 @@
+diff --git a/Makefile b/Makefile
+index 4bdd63d..82248fc 100644
+--- a/Makefile
++++ b/Makefile
+@@ -11,7 +11,7 @@ $(LIBPNG)/configure:
+ 	curl -L https://download.sourceforge.net/libpng/$(LIBPNG).tar.xz | tar -xJ
+ 
+ $(LIBPNG)/target/include/png.h: $(LIBPNG)/configure
+-	(cd libpng-1.6.43 && LDFLAGS="-arch x86_64" CPPFLAGS="-arch x86_64" ./configure --prefix $(PWD)/$(LIBPNG)/target)
++	(cd libpng-1.6.43 && LDFLAGS="-arch x86_64" CPPFLAGS="-arch x86_64" ./configure --prefix $(CURDIR)/$(LIBPNG)/target)
+ 	$(MAKE) -C $(LIBPNG) install
+ 
+ %.o: %.c $(LIBPNG)/target/include/png.h
+diff --git a/runtime.c b/runtime.c
+index 814e37d..ea49871 100644
+--- a/runtime.c
++++ b/runtime.c
+@@ -10,6 +10,11 @@
+ #include <stdnoreturn.h>
+ #include <errno.h>
+ 
++#ifdef _WIN32
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#endif
++
+ #include "pngstuff.h"
+ #include "runtime.h"
+ 
+@@ -426,8 +431,20 @@ double get_time(void) {
+   if (getenv("JPLRTDEBUG")) {
+     printf("[debug] get_time()\n");
+   }
+-  clock_t c = clock();
+-  return ((double) c) / CLOCKS_PER_SEC;
++#ifdef _WIN32
++  LARGE_INTEGER frequency;
++  LARGE_INTEGER counter;
++  if (!QueryPerformanceFrequency(&frequency) || !QueryPerformanceCounter(&counter)) {
++    fail("get_time", "Failed to read performance counter");
++  }
++  return (double) counter.QuadPart / (double) frequency.QuadPart;
++#else
++  struct timespec timestamp;
++  if (clock_gettime(CLOCK_MONOTONIC, &timestamp) != 0) {
++    fail("get_time", "Failed to read monotonic clock");
++  }
++  return (double) timestamp.tv_sec + (double) timestamp.tv_nsec / 1000000000.0;
++#endif
+ }
+ 
+ double _get_time(void) {
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+new file mode 100644
+index 0000000..0000000
+--- /dev/null
++++ b/CMakeLists.txt
+@@ -0,0 +1,9 @@
++find_package(PNG REQUIRED)
++
++add_library(jpl_runtime STATIC runtime.c pngstuff.c)
++target_include_directories(jpl_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
++target_link_libraries(jpl_runtime PUBLIC PNG::PNG)
++if(NOT WIN32)
++  target_link_libraries(jpl_runtime PUBLIC m)
++endif()
++target_compile_features(jpl_runtime PRIVATE c_std_11)

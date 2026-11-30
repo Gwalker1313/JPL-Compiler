@@ -37,21 +37,35 @@ sudo apt install python3 cmake make clang llvm libpng-dev
 Install the Vulkan SDK and a functioning Vulkan driver separately for GPU
 offload. CPU compilation does not require Vulkan.
 
-Native Windows support requires a Windows-built JPL runtime and matching LLVM
-target/link configuration. Until that runtime build is supplied, WSL is the
-recommended Windows development route.
+The runtime is an upstream Git submodule. This repository tracks its exact
+revision plus a small portability patch (CMake integration, Windows timing,
+and reliable runtime build paths); setup applies that patch automatically.
+WSL is the recommended Windows development route. Native Windows can use the
+PowerShell setup script when its LLVM, CMake, and libpng dependencies are
+available.
 
 ## Setup and use
 
-From the repository root, run one setup command after the prerequisites are
-installed:
+Clone with submodules and run one setup command after installing the
+prerequisites:
 
 ```sh
+git clone --recurse-submodules <repository-url>
+cd JPL-Compiler
 make setup
 ```
 
-The Unix setup wrapper verifies the required tools, configures CMake, builds
-the runtime, and checks the Python compiler modules. On Windows PowerShell use:
+`make setup` also initializes the submodule, so a plain clone works as well:
+
+```sh
+git clone <repository-url>
+cd JPL-Compiler
+make setup
+```
+
+The Unix setup wrapper verifies the required tools, initializes and patches the
+runtime submodule, configures CMake, builds the runtime, and checks the Python
+compiler modules. On Windows PowerShell use:
 
 ```powershell
 .\scripts\setup.ps1

@@ -1,10 +1,15 @@
 # Running JPL programs locally
 
-Build the CPU runtime once:
+After cloning, initialize the compiler and its pinned runtime submodule once:
 
 ```text
-make -C runtime
+make setup
 ```
+
+The setup command initializes `runtime/` from the configured upstream
+submodule and applies the repository-tracked portability patch. Do not commit
+the resulting local modifications inside `runtime/`; the patch in
+`patches/runtime-portability.patch` is the source of truth for this project.
 
 Compile and link a supported JPL program:
 

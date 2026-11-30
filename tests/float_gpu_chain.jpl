@@ -1,0 +1,3 @@
+let source = array[i : 4] to_float(i) * 1.5
+let result = array[i : 4] source[i] * 3.0 + 1.0
+show result[3]

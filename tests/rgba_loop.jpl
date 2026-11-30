@@ -1,0 +1,2 @@
+let pixels = array [i : 2] rgba {to_float(i), 0.0, 0.0, 1.0}
+show pixels[1].r
