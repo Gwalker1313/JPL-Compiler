@@ -40,6 +40,29 @@ class SpirvGpuTests(unittest.TestCase):
         self.assertIn("checked", manifest["kernels"][0]["reason"])
         self.assertEqual(modules, {})
 
+    def test_rank_one_int_input_can_chain_gpu_array_loops(self):
+        _, manifest, modules = self.run_gpu_dump(
+            "let source = array [i : 20] i * 2\n"
+            "let result = array [i : 20] source[i] * 3 + 1\n")
+        self.assertEqual(len(manifest["kernels"]), 2)
+        chained = manifest["kernels"][1]
+        self.assertTrue(chained["eligible"])
+        self.assertEqual(chained["interface"]["input"], {
+            "set": 0, "binding": 1, "element": "int", "name": "source",
+        })
+        self.assertIn("jpl_kernel_1.spv", modules)
+
+    def test_rank_one_float_input_is_emitted_for_float64_capable_devices(self):
+        _, manifest, modules = self.run_gpu_dump(
+            "let source = array [i : 4] to_float(i) * 1.5\n"
+            "let result = array [i : 4] source[i] * 3.0 + 1.0\n")
+        self.assertTrue(manifest["kernels"][0]["eligible"])
+        chained = manifest["kernels"][1]
+        self.assertTrue(chained["eligible"])
+        self.assertEqual(chained["result_type"], "float")
+        self.assertEqual(chained["interface"]["input"]["element"], "float")
+        self.assertIn("jpl_kernel_1.spv", modules)
+
 
 if __name__ == "__main__":
     unittest.main()

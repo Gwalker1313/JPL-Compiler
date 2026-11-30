@@ -15,4 +15,8 @@ int jpl_gpu_supports(uint32_t kernel_id, int requires_float64) {
 void jpl_gpu_shutdown(void) {}
 int jpl_gpu_has_int64(void) { return 0; }
 int jpl_gpu_has_float64(void) { return 0; }
+int64_t *jpl_gpu_dispatch_i64_file(const char *path, uint32_t count) { (void)path; (void)count; return 0; }
+int64_t *jpl_gpu_dispatch_i64_unary_file(const char *path, uint32_t count, const int64_t *input, uint64_t input_count) { (void)path; (void)count; (void)input; (void)input_count; return 0; }
+double *jpl_gpu_dispatch_f64_file(const char *path, uint32_t count) { (void)path; (void)count; return 0; }
+double *jpl_gpu_dispatch_f64_unary_file(const char *path, uint32_t count, const double *input, uint64_t input_count) { (void)path; (void)count; (void)input; (void)input_count; return 0; }
 int jpl_gpu_launch_i64_file(const char *path, uint32_t count, int64_t *output) { (void)path; (void)count; (void)output; return 0; }

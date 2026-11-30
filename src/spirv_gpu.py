@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import struct
 
-from ast_nodes import (ArrayLoopExpr, BinopExpr, BoolType, CallExpr, Expr,
+from ast_nodes import (ArrayIndexExpr, ArrayLoopExpr, ArrayType, BinopExpr, BoolType, CallExpr, Expr,
                        FloatExpr, FloatType, IfExpr, IntExpr, IntType,
                        LoopBinding, SumLoopExpr, UnopExpr, VarExpr)
 
@@ -51,6 +51,10 @@ def _walk_expr(expr):
     elif isinstance(expr, CallExpr):
         for argument in expr.args:
             yield from _walk_expr(argument)
+    elif isinstance(expr, ArrayIndexExpr):
+        yield from _walk_expr(expr.array_expr)
+        for index in expr.indices:
+            yield from _walk_expr(index)
 
 
 def _bound_descriptor(binding):
@@ -68,6 +72,7 @@ class KernelDescriptor:
     kind: str
     bindings: list
     result_type: str
+    input_name: str | None
     eligible: bool
     reason: str | None = None
 
@@ -88,15 +93,22 @@ class KernelDescriptor:
                 "output": {"set": 0, "binding": 0, "element": self.result_type},
                 "push_constants": [{"name": "element_count", "type": "uint32"}],
             }
+            if self.input_name:
+                value["interface"]["input"] = {
+                    "set": 0, "binding": 1, "element": self.result_type,
+                    "name": self.input_name,
+                }
         return value
 
 
 class KernelAnalyzer:
     """Find loops and conservatively select the subset emitted below.
 
-    Captured arrays, user-function inlining, structs, and reductions remain
-    CPU fallbacks.  Recording them in the manifest is deliberate: a future
-    lowering can extend the descriptor without silently changing semantics.
+    One rank-1 scalar input array matching the output element type may be
+    indexed by the loop index. This is
+    enough to chain map-style loops without materializing an intermediate CPU
+    array. Other captures, user-function inlining, structs, and reductions
+    remain CPU fallbacks.
     """
 
     _SUPPORTED_OPS = frozenset(("+", "-", "*"))
@@ -126,35 +138,55 @@ class KernelAnalyzer:
     def _describe(self, id_, loop):
         kind = "array" if isinstance(loop, ArrayLoopExpr) else "sum"
         result = _type_name(loop.body.type)
-        reason = self._unsupported_reason(loop)
-        return KernelDescriptor(id_, kind, loop.bindings, result,
+        reason, input_name = self._unsupported_reason(loop)
+        return KernelDescriptor(id_, kind, loop.bindings, result, input_name,
                                 reason is None, reason)
 
     def _unsupported_reason(self, loop):
         if isinstance(loop, SumLoopExpr):
-            return "reductions require a deterministic reduction/error-buffer pass"
+            return "reductions require a deterministic reduction/error-buffer pass", None
         if not isinstance(loop.body.type, (IntType, FloatType)):
-            return "only scalar int and float array results are emitted"
+            return "only scalar int and float array results are emitted", None
         # One invocation maps to one flattened output element.  Multi-D loop
         # support needs div/mod (and their runtime guards) to unflatten it.
         if len(loop.bindings) != 1:
-            return "only rank-1 array loops are emitted in this phase"
+            return "only rank-1 array loops are emitted in this phase", None
         variables = {loop.bindings[0].name}
+        input_names = []
+        for node in _walk_expr(loop.body):
+            if not isinstance(node, ArrayIndexExpr):
+                continue
+            if (not isinstance(node.array_expr, VarExpr) or len(node.indices) != 1 or
+                    not isinstance(node.indices[0], VarExpr) or
+                    node.indices[0].name != loop.bindings[0].name or
+                    not isinstance(node.array_expr.type, ArrayType) or
+                    node.array_expr.type.rank != 1 or
+                    type(node.array_expr.type.element_type) is not type(loop.body.type) or
+                    not isinstance(node.array_expr.type.element_type, (IntType, FloatType))):
+                return "only matching rank-1 scalar input[i] accesses are emitted", None
+            if node.array_expr.name not in input_names:
+                input_names.append(node.array_expr.name)
+        if len(input_names) > 1:
+            return "only one captured input array is emitted in this phase", None
+        variables.update(input_names)
         for node in _walk_expr(loop.body):
             if isinstance(node, VarExpr) and node.name not in variables:
-                return f"captured variable '{node.name}' needs a host buffer/push constant"
+                return f"captured variable '{node.name}' needs a host buffer/push constant", None
             if isinstance(node, CallExpr):
-                return f"call to '{node.function_name}' requires inlining or a GPU implementation"
+                if not (node.function_name == "to_float" and len(node.args) == 1 and
+                        isinstance(node.args[0], VarExpr) and
+                        node.args[0].name == loop.bindings[0].name):
+                    return f"call to '{node.function_name}' requires inlining or a GPU implementation", None
             if isinstance(node, (ArrayLoopExpr, SumLoopExpr)) and node is not loop:
-                return "nested loops are not emitted in this phase"
+                return "nested loops are not emitted in this phase", None
             if isinstance(node, IfExpr):
-                return "conditionals require structured-control-flow lowering"
+                return "conditionals require structured-control-flow lowering", None
             if isinstance(node, BinopExpr) and node.op not in self._SUPPORTED_OPS:
-                return f"operator '{node.op}' requires checked or control-flow lowering"
-            if not isinstance(node, (ArrayLoopExpr, IntExpr, FloatExpr, VarExpr,
-                                     UnopExpr, BinopExpr)):
-                return f"{type(node).__name__} is not in the scalar emitter subset"
-        return None
+                return f"operator '{node.op}' requires checked or control-flow lowering", None
+            if not isinstance(node, (ArrayLoopExpr, ArrayIndexExpr, IntExpr, FloatExpr,
+                                     VarExpr, UnopExpr, BinopExpr, CallExpr)):
+                return f"{type(node).__name__} is not in the scalar emitter subset", None
+        return None, input_names[0] if input_names else None
 
 
 class _Module:
@@ -196,6 +228,7 @@ class SpirvEmitter:
     def emit_array_kernel(self, descriptor, loop):
         if not descriptor.eligible:
             raise ValueError(descriptor.reason)
+        has_input = descriptor.input_name is not None
         module = _Module()
         # Capabilities and module declarations.
         module.emit(17, 1, section="capability")  # OpCapability Shader
@@ -208,7 +241,8 @@ class SpirvEmitter:
         push_struct = module.id(); ptr_output = module.id(); ptr_push = module.id()
         ptr_input_v3 = module.id(); ptr_push_uint = module.id(); ptr_value = module.id()
         fn_type = module.id(); function = module.id(); entry = module.id()
-        output = module.id(); push = module.id(); global_id = module.id()
+        output = module.id(); input_buffer = module.id() if has_input else None
+        push = module.id(); global_id = module.id()
         uint_zero = module.id(); uint_0_member = module.id()
 
         value_type = int64 if descriptor.result_type == "int" else float64
@@ -237,12 +271,17 @@ class SpirvEmitter:
         module.emit(72, output_struct, 0, 35, 0, section="annotation")
         module.emit(71, output, 34, 0, section="annotation")
         module.emit(71, output, 33, 0, section="annotation")
+        if has_input:
+            module.emit(71, input_buffer, 34, 0, section="annotation")
+            module.emit(71, input_buffer, 33, 1, section="annotation")
         module.emit(71, push_struct, 2, section="annotation")
         module.emit(72, push_struct, 0, 35, 0, section="annotation")
         module.emit(71, global_id, 11, 28, section="annotation")  # GlobalInvocationId
         # Constants and global variables.
         module.emit(43, uint, uint_zero, 0); module.emit(43, uint, uint_0_member, 0)
         module.emit(59, ptr_output, output, 2); module.emit(59, ptr_push, push, 9)
+        if has_input:
+            module.emit(59, ptr_output, input_buffer, 2)
         module.emit(59, ptr_input_v3, global_id, 1)
         module.emit(15, 5, entry, *module.string("main"), global_id,
                     section="entry")
@@ -261,7 +300,8 @@ class SpirvEmitter:
         module.emit(250, in_range, label_write, label_done, section="function")
         module.emit(248, label_write, section="function")
         expression = self._expression(module, loop.body, loop.bindings[0].name,
-                                      gid, uint, int64, uint64, float64)
+                                      gid, uint, int64, uint64, float64, input_buffer,
+                                      uint_zero, ptr_value)
         value_ptr = module.id()
         module.emit(65, ptr_value, value_ptr, output, uint_zero, gid, section="function")
         module.emit(62, value_ptr, expression, section="function")
@@ -270,7 +310,8 @@ class SpirvEmitter:
         module.emit(253, section="function"); module.emit(56, section="function")
         return module.binary()
 
-    def _expression(self, module, expr, loop_name, gid, uint, int64, uint64, float64):
+    def _expression(self, module, expr, loop_name, gid, uint, int64, uint64, float64,
+                    input_buffer, uint_zero, ptr_value):
         if isinstance(expr, VarExpr):
             if expr.name != loop_name:
                 raise ValueError("unexpected capture in emitter")
@@ -285,15 +326,35 @@ class SpirvEmitter:
             result = module.id(); lo, hi = struct.unpack("<II", struct.pack("<d", expr.value))
             module.emit(43, float64, result, lo, hi)
             return result
+        if isinstance(expr, CallExpr) and expr.function_name == "to_float":
+            # The loop index originates as an unsigned 32-bit invocation ID
+            # and is known non-negative, so the unsigned conversion is exactly
+            # the JPL int-to-float conversion for this emitted subset.
+            result = module.id()
+            module.emit(112, float64, result, gid, section="function")  # OpConvertUToF
+            return result
+        if isinstance(expr, ArrayIndexExpr):
+            if input_buffer is None:
+                raise ValueError("unexpected input array in emitter")
+            value_ptr = module.id()
+            module.emit(65, ptr_value, value_ptr, input_buffer, uint_zero, gid,
+                        section="function")
+            result = module.id()
+            module.emit(61, int64 if isinstance(expr.type, IntType) else float64,
+                        result, value_ptr, section="function")
+            return result
         if isinstance(expr, UnopExpr) and expr.op == "-":
-            operand = self._expression(module, expr.operand, loop_name, gid, uint, int64, uint64, float64)
+            operand = self._expression(module, expr.operand, loop_name, gid, uint, int64, uint64, float64,
+                                       input_buffer, uint_zero, ptr_value)
             result = module.id(); opcode = 127 if isinstance(expr.type, IntType) else 126
             module.emit(opcode, int64 if isinstance(expr.type, IntType) else float64, result, operand,
                         section="function")
             return result
         if isinstance(expr, BinopExpr):
-            left = self._expression(module, expr.left, loop_name, gid, uint, int64, uint64, float64)
-            right = self._expression(module, expr.right, loop_name, gid, uint, int64, uint64, float64)
+            left = self._expression(module, expr.left, loop_name, gid, uint, int64, uint64, float64,
+                                    input_buffer, uint_zero, ptr_value)
+            right = self._expression(module, expr.right, loop_name, gid, uint, int64, uint64, float64,
+                                     input_buffer, uint_zero, ptr_value)
             integer = isinstance(expr.type, IntType)
             opcode = {"+": 128 if integer else 129, "-": 130 if integer else 131,
                       "*": 132 if integer else 133}[expr.op]
@@ -326,6 +387,7 @@ def emit_gpu_artifacts(program, source_name):
             # The CPU lowering consumes this stable manifest ID when both
             # `-c` and `-g` are requested in one compiler invocation.
             loop.gpu_kernel_id = descriptor.id
+            loop.gpu_input_name = descriptor.input_name
             filename = f"jpl_kernel_{descriptor.id}.spv"
             (output_dir / filename).write_bytes(emitter.emit_array_kernel(descriptor, loop))
             modules.append(filename)

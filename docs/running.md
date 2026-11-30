@@ -20,17 +20,15 @@ bitcode, and an x86-64 Mach-O object temporarily, then links the object with
 `llc` on `PATH` (or via `LLVM_AS` / `LLC`); Homebrew is only a macOS fallback.
 Use `CC=/path/to/clang` if `clang` is not on `PATH`.
 
-The present CPU lowering supports scalar `int`, `float`, and `bool` programs,
-functions, conditionals, arithmetic, `show`, `print`, and assertions. Arrays,
-images, structs, loops, and `time`/I/O remain intentionally rejected by the LLVM
-backend; they need allocation/layout lowering and are not silently interpreted
-with incorrect semantics.
+The CPU lowering supports scalar `int`, `float`, and `bool` programs,
+functions, conditionals, arithmetic, arrays and array/sum loops, structs,
+images, `time`, `show`, `print`, and assertions. Unsupported operations report
+a compiler error rather than being silently reinterpreted.
 
-The `gpu/jpl_gpu_stub.c` API is the fallback implementation when Vulkan is not
-built. The Vulkan device dispatcher currently performs feature probing only;
-descriptor upload/download, error buffers, and completed CPU array lowering
-are still required before it can launch a module from `-g`. The manifest is an
-artifact description, not yet an executable launch plan.
+The `gpu/jpl_gpu_stub.c` API is the normal fallback when Vulkan is unavailable
+or an emitted kernel cannot be dispatched. A `-c -g` executable automatically
+selects a validated Vulkan kernel when its required features are available;
+otherwise it executes the same LLVM CPU lowering.
 
 To build the Vulkan feature dispatcher and its probe on a machine with the
 Vulkan SDK installed:
@@ -44,8 +42,8 @@ cmake --build gpu/build
 The dispatcher creates a portability-enumerated instance on macOS and enables
 only features reported by the selected device. It can therefore report an
 integer-only M4 Pro accurately. Its standalone runner can launch the current
-rank-1 integer SPIR-V subset; compiler-generated automatic offload still
-requires loop-selection integration.
+rank-1 integer SPIR-V subset, and compiler-generated executables use the same
+dispatcher automatically.
 
 ## Validated integer GPU kernel workflow
 
@@ -71,10 +69,33 @@ with `tests/array_loop.jpl`, producing `0`, `2`, `4`, and `6` after device
 readback.
 
 Use `-c -g` to build the CPU executable and its sibling GPU artifact directory
-in one compiler invocation. The executable currently retains CPU lowering;
-the combined output is the artifact contract that the automatic-selection
-runtime will consume.
+in one compiler invocation. Eligible rank-1 integer array loops dispatch to
+Vulkan, return a GPU-backed host-visible JPL array, and retain CPU fallback
+for an unavailable GPU or unsupported input. The same path supports rank-1
+`float` loops only on devices reporting `shaderFloat64`; the M4 Pro uses CPU
+fallback for them. A second eligible loop may read one matching GPU-backed
+rank-1 array as a Vulkan input buffer, avoiding an intermediate host copy.
 
 Set `JPLGPUDEBUG=1` when executing a `-c -g` build to print a dispatch trace.
 This was verified on the Apple M4 Pro: the compiler-generated executable
 dispatched `jpl_kernel_0.spv` and returned `[0, 2, 4, 6]`.
+
+## CPU versus GPU benchmark
+
+`gpu_benchmark.jpl` allocates 16 million `int64` elements, then applies the
+same second GPU-eligible map twice. The first timed line includes device setup
+and the first pipeline; the second proves GPU-input chaining and creates the
+transform pipeline; the third repeats that transform and should use its cached
+pipeline.
+
+```text
+python3 src/compiler.py -c gpu_benchmark.jpl
+arch -x86_64 ./gpu_benchmark
+
+python3 src/compiler.py -c -g gpu_benchmark.jpl
+JPLGPUDEBUG=1 arch -x86_64 ./gpu_benchmark
+```
+
+The GPU trace identifies both pipeline cache state and whether the second loop
+uses a GPU input buffer. This benchmark remains end-to-end: buffer allocation
+and synchronization are included in the reported time.

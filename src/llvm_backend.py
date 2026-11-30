@@ -36,6 +36,7 @@ class LLVMBackend:
         for cmd in program.commands:
             if isinstance(cmd,FnCmd): self.function(cmd.name,cmd.params,cmd.return_type,cmd.body)
         self.function('jpl_main_impl',[],None,[x for x in program.commands if not isinstance(x,FnCmd)], True)
+        shutdown = '  call void @jpl_gpu_shutdown()\n' if self.gpu_enabled else ''
         self.functions.append('''define void @jpl_main(ptr byval({i64, ptr, i64, i64, i64}) align 8 %actual) {
 entry:
   %count_ptr = getelementptr {i64, ptr, i64, i64, i64}, ptr %actual, i64 0, i32 0
@@ -45,11 +46,17 @@ entry:
   %part = insertvalue {i64, ptr} poison, i64 %count, 0
   %compact = insertvalue {i64, ptr} %part, ptr %data, 1
   call void @jpl_main_impl({i64, ptr} %compact)
+''' + shutdown + '''
   ret void
 }''')
         structs=[f'%struct.{name} = type {{' + ', '.join(self.typ(field_type) for _,field_type in fields) + '}' for name,fields in self.structs.items()]
         math=['sqrt','exp','sin','cos','tan','asin','acos','atan','log']
-        gpu_declarations=['declare i32 @jpl_gpu_launch_i64_file(ptr, i32, ptr)'] if self.gpu_enabled else []
+        gpu_declarations=(['declare ptr @jpl_gpu_dispatch_i64_file(ptr, i32)',
+                           'declare ptr @jpl_gpu_dispatch_i64_unary_file(ptr, i32, ptr, i64)',
+                           'declare ptr @jpl_gpu_dispatch_f64_file(ptr, i32)',
+                           'declare ptr @jpl_gpu_dispatch_f64_unary_file(ptr, i32, ptr, i64)',
+                           'declare void @jpl_gpu_shutdown()']
+                          if self.gpu_enabled else [])
         pre=[f'target triple = "{self.target_triple}"',*structs,'declare void @fail_assertion(ptr)','declare ptr @jpl_alloc(i64)',*gpu_declarations,'declare void @show(ptr, ptr)','declare void @print(ptr)','declare double @get_time()','declare void @print_time(double)','declare {i64, i64, ptr} @read_image(ptr)','declare void @write_image({i64, i64, ptr}, ptr)',*(f'declare double @{name}(double)' for name in math),'declare double @pow(double, double)','declare double @atan2(double, double)','declare i64 @to_int(double)','declare double @to_float(i64)','']
         return '\n'.join(pre+self.globals+['']+self.functions)+'\n'
     def function(self,name,params,result,body,main=False):
@@ -126,24 +133,30 @@ class _Function:
             count='1'
             for bound in bounds:
                 product=self.tmp(); self.emit(f'{product} = mul i64 {count}, {bound}'); count=product
-            element_type=self.b.typ(x.body.type); bytes=self.tmp(); self.emit(f'{bytes} = mul i64 {count}, {8 if element_type != "i1" else 1}'); data=self.tmp(); self.emit(f'{data} = call ptr @jpl_alloc(i64 {bytes})')
-            gpu = self.b.gpu_enabled and hasattr(x, 'gpu_kernel_id') and len(x.bindings) == 1 and element_type == 'i64'
+            element_type=self.b.typ(x.body.type); bytes=self.tmp(); self.emit(f'{bytes} = mul i64 {count}, {8 if element_type != "i1" else 1}')
+            gpu = self.b.gpu_enabled and hasattr(x, 'gpu_kernel_id') and len(x.bindings) == 1 and element_type in ('i64', 'double')
             if gpu:
-                path,path_length=self.b.kernel_path(x.gpu_kernel_id); path_ptr=self.strptr_placeholder(path, path_length); count32=self.tmp(); self.emit(f'{count32} = trunc i64 {count} to i32'); launched=self.tmp(); self.emit(f'{launched} = call i32 @jpl_gpu_launch_i64_file(ptr {path_ptr}, i32 {count32}, ptr {data})'); launch_ok=self.tmp(); self.emit(f'{launch_ok} = icmp ne i32 {launched}, 0'); cpu_start,gpu_done,join=self.block('gpucpu'),self.block('gpudone'),self.block('gpujoin'); self.emit(f'br i1 {launch_ok}, label %{gpu_done}, label %{cpu_start}'); self.lines.append(cpu_start+':'); start=cpu_start
-            else: start=next((line[:-1] for line in reversed(self.lines) if line.endswith(':')), 'entry')
+                path,path_length=self.b.kernel_path(x.gpu_kernel_id); path_ptr=self.strptr_placeholder(path, path_length); count32=self.tmp(); self.emit(f'{count32} = trunc i64 {count} to i32'); gpu_data=self.tmp(); input_name=getattr(x, 'gpu_input_name', None)
+                dispatcher = 'i64' if element_type == 'i64' else 'f64'
+                if input_name:
+                    input_type,input_value=self.val[input_name]; input_count=self.tmp(); self.emit(f'{input_count} = extractvalue {input_type} {input_value}, 0'); input_data=self.tmp(); self.emit(f'{input_data} = extractvalue {input_type} {input_value}, 1'); self.emit(f'{gpu_data} = call ptr @jpl_gpu_dispatch_{dispatcher}_unary_file(ptr {path_ptr}, i32 {count32}, ptr {input_data}, i64 {input_count})')
+                else: self.emit(f'{gpu_data} = call ptr @jpl_gpu_dispatch_{dispatcher}_file(ptr {path_ptr}, i32 {count32})')
+                launch_ok=self.tmp(); self.emit(f'{launch_ok} = icmp ne ptr {gpu_data}, null'); cpu_start,gpu_done,join=self.block('gpucpu'),self.block('gpudone'),self.block('gpujoin'); self.emit(f'br i1 {launch_ok}, label %{gpu_done}, label %{cpu_start}'); self.lines.append(cpu_start+':'); data=self.tmp(); self.emit(f'{data} = call ptr @jpl_alloc(i64 {bytes})'); start=cpu_start
+            else: data=self.tmp(); self.emit(f'{data} = call ptr @jpl_alloc(i64 {bytes})'); start=next((line[:-1] for line in reversed(self.lines) if line.endswith(':')), 'entry')
             head,body,back,done=self.block('arrayhead'),self.block('arraybody'),self.block('arrayback'),self.block('arrayend'); next_value=self.tmp(); self.emit(f'br label %{head}'); self.lines.append(head+':'); index=self.tmp(); self.emit(f'{index} = phi i64 [0, %{start}], [{next_value}, %{back}]'); test=self.tmp(); self.emit(f'{test} = icmp slt i64 {index}, {count}'); self.emit(f'br i1 {test}, label %{body}, label %{done}'); self.lines.append(body+':')
             old={binding.name:self.val.get(binding.name) for binding in x.bindings}; remaining=index
             for binding,bound in reversed(list(zip(x.bindings,bounds))):
                 variable=self.tmp(); self.emit(f'{variable} = srem i64 {remaining}, {bound}'); self.val[binding.name]=('i64',variable); quotient=self.tmp(); self.emit(f'{quotient} = sdiv i64 {remaining}, {bound}'); remaining=quotient
             _,value=self.expr(x.body); pointer=self.tmp(); self.emit(f'{pointer} = getelementptr {element_type}, ptr {data}, i64 {index}'); self.emit(f'store {element_type} {value}, ptr {pointer}'); self.emit(f'br label %{back}'); self.lines.append(back+':'); self.emit(f'{next_value} = add i64 {index}, 1'); self.emit(f'br label %{head}'); self.lines.append(done+':')
-            if gpu: self.emit(f'br label %{join}'); self.lines.append(gpu_done+':'); self.emit(f'br label %{join}'); self.lines.append(join+':')
+            if gpu: self.emit(f'br label %{join}'); self.lines.append(gpu_done+':'); self.emit(f'br label %{join}'); self.lines.append(join+':'); result_data=self.tmp(); self.emit(f'{result_data} = phi ptr [{data}, %{done}], [{gpu_data}, %{gpu_done}]')
+            else: result_data=data
             for binding in x.bindings:
                 if old[binding.name] is None: del self.val[binding.name]
                 else: self.val[binding.name]=old[binding.name]
             result_type=self.b.typ(x.type); aggregate='poison'
             for position,bound in enumerate(bounds):
                 inserted=self.tmp(); self.emit(f'{inserted} = insertvalue {result_type} {aggregate}, i64 {bound}, {position}'); aggregate=inserted
-            result=self.tmp(); self.emit(f'{result} = insertvalue {result_type} {aggregate}, ptr {data}, {len(bounds)}'); return result_type,result
+            result=self.tmp(); self.emit(f'{result} = insertvalue {result_type} {aggregate}, ptr {result_data}, {len(bounds)}'); return result_type,result
         if isinstance(x,SumLoopExpr):
             bounds=[]
             for binding in x.bindings:

@@ -72,7 +72,8 @@ JPLGPUDEBUG=1 arch -x86_64 tests/array_loop
 ```
 
 The GPU path is currently conservative: rank-1 integer array loops in the
-supported SPIR-V subset can dispatch through Vulkan; unsupported loops and
-float kernels on devices without `shaderFloat64` automatically use CPU
-lowering. See [`docs/running.md`](docs/running.md) for the GPU validation and
-standalone runner workflow.
+supported SPIR-V subset can dispatch through Vulkan, and a subsequent eligible
+map may consume one matching GPU-backed array without an intermediate host
+copy. Rank-1 float maps use the same path on devices with `shaderFloat64`;
+they automatically use CPU lowering elsewhere. See
+[`docs/running.md`](docs/running.md) for validation and benchmarking.

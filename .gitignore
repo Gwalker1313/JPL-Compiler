@@ -25,6 +25,7 @@ __pycache__
 /test3
 /test4
 /benchmark
+/gpu_benchmark
 /tests/args
 /tests/array2_loop
 /tests/array_function
