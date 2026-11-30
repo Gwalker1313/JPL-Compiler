@@ -201,12 +201,28 @@ def main():
             runtime_link_libraries.insert(0, "-lpng")
         link = [clang, *linker_target, str(object_path), runtime_archive,
                 *runtime_link_libraries, "-o", str(executable_path)]
-        if "-g" in flags and platform.system() == "Darwin":
-            subprocess.run(["cmake", "-S", "gpu", "-B", "gpu/build",
-                            "-DCMAKE_OSX_ARCHITECTURES=x86_64"], check=True)
-            subprocess.run(["cmake", "--build", "gpu/build"], check=True)
-            link[1:1] = ["gpu/build/libjpl_gpu_vulkan.a", "-L/usr/local/lib", "-lvulkan",
-                            "-Wl,-rpath,/usr/local/lib"]
+        if "-g" in flags:
+            gpu_cmake = ["cmake", "-S", ".", "-B", "build", "-DJPL_BUILD_GPU=ON"]
+            if platform.system() == "Darwin":
+                gpu_cmake.append("-DCMAKE_OSX_ARCHITECTURES=x86_64")
+            subprocess.run(gpu_cmake, check=True)
+            subprocess.run(["cmake", "--build", "build"], check=True)
+            vulkan_runtime = Path("build/gpu/libjpl_gpu_vulkan.a")
+            stub_runtime = Path("build/libjpl_gpu_stub.a")
+            if vulkan_runtime.exists():
+                gpu_link = [str(vulkan_runtime)]
+                if platform.system() == "Darwin":
+                    gpu_link.append("-L/usr/local/lib")
+                gpu_link.append("-lvulkan")
+                if platform.system() == "Darwin":
+                    gpu_link.append("-Wl,-rpath,/usr/local/lib")
+            elif stub_runtime.exists():
+                gpu_link = [str(stub_runtime)]
+            else:
+                raise FileNotFoundError("could not build a JPL GPU dispatcher")
+            # Static archives must follow the LLVM object that references
+            # their dispatcher symbols.
+            link[-2:-2] = gpu_link
         try:
             subprocess.run(command, check=True)
             subprocess.run(lower, check=True)
