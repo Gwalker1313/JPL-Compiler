@@ -182,15 +182,25 @@ def main():
         ir_path.write_text(llvm_ir, encoding="utf-8")
         clang = os.environ.get("CC", "clang")
         command = [llvm_as, str(ir_path), "-o", str(bitcode_path)]
-        lower = [llc, f"-mtriple={target_triple}",
-                 "-filetype=obj", str(bitcode_path), "-o", str(object_path)]
+        lower = [llc, f"-mtriple={target_triple}"]
+        # Modern Linux distributions link executables as PIE by default.  The
+        # LLVM object and the static runtime must therefore be PIC as well.
+        if platform.system() == "Linux":
+            lower.append("-relocation-model=pic")
+        lower.extend(["-filetype=obj", str(bitcode_path), "-o", str(object_path)])
         try:
             runtime_archive = runtime_library()
         except (OSError, subprocess.CalledProcessError, FileNotFoundError) as error:
             print(f"Compilation failed: could not prepare runtime: {error}", flush=True)
             return
+        runtime_link_libraries = ["-lz", "-lm"]
+        if platform.system() == "Linux":
+            # Unlike the macOS Makefile archive, the CMake runtime archive
+            # keeps libpng external and relies on the system development
+            # package installed by setup.
+            runtime_link_libraries.insert(0, "-lpng")
         link = [clang, *linker_target, str(object_path), runtime_archive,
-                "-lz", "-lm", "-o", str(executable_path)]
+                *runtime_link_libraries, "-o", str(executable_path)]
         if "-g" in flags and platform.system() == "Darwin":
             subprocess.run(["cmake", "-S", "gpu", "-B", "gpu/build",
                             "-DCMAKE_OSX_ARCHITECTURES=x86_64"], check=True)
