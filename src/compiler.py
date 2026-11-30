@@ -2,6 +2,8 @@ import sys
 import gc
 import subprocess
 import os
+import platform
+import shutil
 from pathlib import Path
 from source_file import SourceFile
 from lexer import Lexer
@@ -19,6 +21,56 @@ sys.setrecursionlimit(10000)
 # Ref counted objects are still handled, but 
 # cyclical stuff is now dealt with later).
 gc.set_threshold(200_000, 20, 20)
+
+def native_target():
+    """Returns the LLVM triple and linker arguments for the host CPU ABI."""
+    system = platform.system()
+    if system == "Darwin":
+        # The checked-in runtime archive is x86-64 Mach-O.
+        return "x86_64-apple-macosx14.0.0", ["-arch", "x86_64"]
+    if system == "Linux":
+        return "x86_64-pc-linux-gnu", []
+    if system == "Windows":
+        return "x86_64-pc-windows-msvc", []
+    raise RuntimeError(f"unsupported host platform: {system}")
+
+def llvm_tool(name):
+    """Find an LLVM program without making Homebrew part of the ABI."""
+    environment_name = name.upper().replace("-", "_")
+    configured = os.environ.get(environment_name)
+    if configured:
+        return configured
+    found = shutil.which(name)
+    if found:
+        return found
+    # Homebrew is a convenience fallback for this development machine only.
+    homebrew = Path("/opt/homebrew/opt/llvm/bin") / name
+    if homebrew.exists():
+        return str(homebrew)
+    raise FileNotFoundError(f"cannot find {name}; add LLVM's bin directory to PATH")
+
+def runtime_library():
+    """Return a native runtime archive, rebuilding it after `make clean` if needed."""
+    legacy_runtime = Path("runtime/runtime.a")
+    if legacy_runtime.exists():
+        return str(legacy_runtime)
+
+    if platform.system() == "Darwin":
+        # The supplied runtime Makefile builds an x86-64 archive matching the
+        # macOS LLVM target selected by native_target().
+        subprocess.run(["make", "-C", "runtime"], check=True)
+        if legacy_runtime.exists():
+            return str(legacy_runtime)
+    else:
+        cmake_runtime = Path("build/runtime/libjpl_runtime.a")
+        subprocess.run(["cmake", "-S", ".", "-B", "build",
+                        "-DJPL_BUILD_GPU=OFF"], check=True)
+        subprocess.run(["cmake", "--build", "build", "--target", "jpl_runtime"],
+                       check=True)
+        if cmake_runtime.exists():
+            return str(cmake_runtime)
+
+    raise FileNotFoundError("could not build the JPL runtime archive")
 
 def print_tokens(tokens):
     """
@@ -108,26 +160,43 @@ def main():
         eligible = sum(descriptor.eligible for descriptor in descriptors)
         print(f"GPU manifest: {output_dir / 'manifest.json'} "
               f"({eligible}/{len(descriptors)} kernels emitted)", flush=True)
-        return
+        if "-c" not in flags:
+            return
 
     if "-c" in flags:
+        source_path = Path(files[0])
         try:
-            llvm_ir = LLVMBackend().program(checked_ast)
-        except LLVMBackendError as error:
+            target_triple, linker_target = native_target()
+            gpu_directory = str(source_path.with_suffix("").with_name(source_path.stem + ".gpu")) if "-g" in flags else None
+            llvm_ir = LLVMBackend(target_triple, gpu_enabled="-g" in flags,
+                                  gpu_directory=gpu_directory).program(checked_ast)
+            llvm_as = llvm_tool("llvm-as")
+            llc = llvm_tool("llc")
+        except (LLVMBackendError, FileNotFoundError, RuntimeError) as error:
             print(f"Compilation failed: {error}", flush=True)
             return
-        source_path = Path(files[0])
         ir_path = source_path.with_suffix(".ll")
         bitcode_path = source_path.with_suffix(".bc")
         object_path = source_path.with_suffix(".o")
         executable_path = source_path.with_suffix("")
         ir_path.write_text(llvm_ir, encoding="utf-8")
         clang = os.environ.get("CC", "clang")
-        command = ["/opt/homebrew/opt/llvm/bin/llvm-as", str(ir_path), "-o", str(bitcode_path)]
-        lower = ["/opt/homebrew/opt/llvm/bin/llc", "-mtriple=x86_64-apple-macosx14.0.0",
+        command = [llvm_as, str(ir_path), "-o", str(bitcode_path)]
+        lower = [llc, f"-mtriple={target_triple}",
                  "-filetype=obj", str(bitcode_path), "-o", str(object_path)]
-        link = [clang, "-arch", "x86_64", str(object_path), "runtime/runtime.a",
+        try:
+            runtime_archive = runtime_library()
+        except (OSError, subprocess.CalledProcessError, FileNotFoundError) as error:
+            print(f"Compilation failed: could not prepare runtime: {error}", flush=True)
+            return
+        link = [clang, *linker_target, str(object_path), runtime_archive,
                 "-lz", "-lm", "-o", str(executable_path)]
+        if "-g" in flags and platform.system() == "Darwin":
+            subprocess.run(["cmake", "-S", "gpu", "-B", "gpu/build",
+                            "-DCMAKE_OSX_ARCHITECTURES=x86_64"], check=True)
+            subprocess.run(["cmake", "--build", "gpu/build"], check=True)
+            link[1:1] = ["gpu/build/libjpl_gpu_vulkan.a", "-L/usr/local/lib", "-lvulkan",
+                            "-Wl,-rpath,/usr/local/lib"]
         try:
             subprocess.run(command, check=True)
             subprocess.run(lower, check=True)

@@ -203,7 +203,7 @@ class SpirvEmitter:
                     section="capability")
         module.emit(14, 0, 1, section="memory")  # OpMemoryModel Logical GLSL450
 
-        void = module.id(); uint = module.id(); int64 = module.id(); float64 = module.id()
+        void = module.id(); bool_type = module.id(); uint = module.id(); int64 = module.id(); uint64 = module.id(); float64 = module.id()
         v3uint = module.id(); runtime_array = module.id(); output_struct = module.id()
         push_struct = module.id(); ptr_output = module.id(); ptr_push = module.id()
         ptr_input_v3 = module.id(); ptr_push_uint = module.id(); ptr_value = module.id()
@@ -213,8 +213,12 @@ class SpirvEmitter:
 
         value_type = int64 if descriptor.result_type == "int" else float64
         # Type declarations.
-        module.emit(19, void); module.emit(21, uint, 32, 0)
-        module.emit(21, int64, 64, 1); module.emit(22, float64, 64)
+        module.emit(19, void); module.emit(20, bool_type); module.emit(21, uint, 32, 0)
+        if descriptor.result_type == "int":
+            module.emit(21, int64, 64, 1)
+            module.emit(21, uint64, 64, 0)
+        else:
+            module.emit(22, float64, 64)
         module.emit(23, v3uint, uint, 3)
         module.emit(29, runtime_array, value_type)  # OpTypeRuntimeArray
         module.emit(30, output_struct, runtime_array)
@@ -240,7 +244,7 @@ class SpirvEmitter:
         module.emit(43, uint, uint_zero, 0); module.emit(43, uint, uint_0_member, 0)
         module.emit(59, ptr_output, output, 2); module.emit(59, ptr_push, push, 9)
         module.emit(59, ptr_input_v3, global_id, 1)
-        module.emit(15, 5, entry, *module.string("main"), output, push, global_id,
+        module.emit(15, 5, entry, *module.string("main"), global_id,
                     section="entry")
         module.emit(16, entry, 17, LOCAL_SIZE_X, 1, 1, section="execution")
         # Function and bounds guard.
@@ -252,12 +256,12 @@ class SpirvEmitter:
         module.emit(81, uint, gid, gid_vec, 0, section="function")
         module.emit(65, ptr_push_uint, bound_ptr, push, uint_0_member, section="function")
         module.emit(61, uint, bound, bound_ptr, section="function")
-        module.emit(176, uint, in_range, gid, bound, section="function")  # OpULessThan
+        module.emit(176, bool_type, in_range, gid, bound, section="function")  # OpULessThan
         module.emit(247, label_done, 0, section="function")
         module.emit(250, in_range, label_write, label_done, section="function")
         module.emit(248, label_write, section="function")
         expression = self._expression(module, loop.body, loop.bindings[0].name,
-                                      gid, uint, int64, float64)
+                                      gid, uint, int64, uint64, float64)
         value_ptr = module.id()
         module.emit(65, ptr_value, value_ptr, output, uint_zero, gid, section="function")
         module.emit(62, value_ptr, expression, section="function")
@@ -266,11 +270,12 @@ class SpirvEmitter:
         module.emit(253, section="function"); module.emit(56, section="function")
         return module.binary()
 
-    def _expression(self, module, expr, loop_name, gid, uint, int64, float64):
+    def _expression(self, module, expr, loop_name, gid, uint, int64, uint64, float64):
         if isinstance(expr, VarExpr):
             if expr.name != loop_name:
                 raise ValueError("unexpected capture in emitter")
-            result = module.id(); module.emit(113, int64, result, gid, section="function")
+            widened = module.id(); module.emit(113, uint64, widened, gid, section="function")
+            result = module.id(); module.emit(124, int64, result, widened, section="function")
             return result
         if isinstance(expr, IntExpr):
             result = module.id(); value = expr.value & ((1 << 64) - 1)
@@ -281,14 +286,14 @@ class SpirvEmitter:
             module.emit(43, float64, result, lo, hi)
             return result
         if isinstance(expr, UnopExpr) and expr.op == "-":
-            operand = self._expression(module, expr.operand, loop_name, gid, uint, int64, float64)
+            operand = self._expression(module, expr.operand, loop_name, gid, uint, int64, uint64, float64)
             result = module.id(); opcode = 127 if isinstance(expr.type, IntType) else 126
             module.emit(opcode, int64 if isinstance(expr.type, IntType) else float64, result, operand,
                         section="function")
             return result
         if isinstance(expr, BinopExpr):
-            left = self._expression(module, expr.left, loop_name, gid, uint, int64, float64)
-            right = self._expression(module, expr.right, loop_name, gid, uint, int64, float64)
+            left = self._expression(module, expr.left, loop_name, gid, uint, int64, uint64, float64)
+            right = self._expression(module, expr.right, loop_name, gid, uint, int64, uint64, float64)
             integer = isinstance(expr.type, IntType)
             opcode = {"+": 128 if integer else 129, "-": 130 if integer else 131,
                       "*": 132 if integer else 133}[expr.op]
@@ -318,6 +323,9 @@ def emit_gpu_artifacts(program, source_name):
     modules = []
     for descriptor, loop in zip(descriptors, loops):
         if descriptor.eligible:
+            # The CPU lowering consumes this stable manifest ID when both
+            # `-c` and `-g` are requested in one compiler invocation.
+            loop.gpu_kernel_id = descriptor.id
             filename = f"jpl_kernel_{descriptor.id}.spv"
             (output_dir / filename).write_bytes(emitter.emit_array_kernel(descriptor, loop))
             modules.append(filename)

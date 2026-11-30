@@ -13,3 +13,6 @@ int jpl_gpu_supports(uint32_t kernel_id, int requires_float64) {
   return 0;
 }
 void jpl_gpu_shutdown(void) {}
+int jpl_gpu_has_int64(void) { return 0; }
+int jpl_gpu_has_float64(void) { return 0; }
+int jpl_gpu_launch_i64_file(const char *path, uint32_t count, int64_t *output) { (void)path; (void)count; (void)output; return 0; }

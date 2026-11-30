@@ -23,6 +23,17 @@ class LLVMBackendTests(unittest.TestCase):
                                     text=True, capture_output=True, check=True)
             self.assertEqual(output.stdout, "42\n")
 
+    def test_combined_cpu_and_gpu_artifacts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "kernel.jpl"
+            source.write_text("let values = array [i : 4] i * 2\nshow values\n",
+                              encoding="utf-8")
+            subprocess.run([sys.executable, str(ROOT / "src" / "compiler.py"),
+                            "-c", "-g", str(source)], cwd=ROOT, check=True)
+            self.assertTrue(source.with_suffix("").exists())
+            self.assertTrue(source.with_suffix("").with_name("kernel.gpu").joinpath(
+                "jpl_kernel_0.spv").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

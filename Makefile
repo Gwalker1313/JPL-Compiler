@@ -1,6 +1,11 @@
 TEST=test.jpl
 
-all: run
+.PHONY: all setup run compile clean
+
+all: setup
+
+setup:
+	./scripts/setup.sh
 
 compile: compiler.py
 	python3 -m py_compile $^
@@ -33,4 +38,13 @@ test7:
 	make -C ./grader test-hw7 PART=all DIR=../
 
 clean:
-	rm -fr src/__pycache__/
+	@find . -type f -name '*.jpl' -print | while IFS= read -r source; do \
+		output=$${source%.jpl}; \
+		for artifact in "$$output" "$$output.ll" "$$output.bc" "$$output.o"; do \
+			[ ! -d "$$artifact" ] && rm -f "$$artifact"; \
+		done; \
+		[ ! -d "$$output.gpu" ] || [ ! -f "$$output.gpu/manifest.json" ] || rm -rf "$$output.gpu"; \
+	done
+	rm -rf build gpu/build libpng-1.6.43
+	find . -type d -name __pycache__ -prune -exec rm -rf {} +
+	@if [ -d runtime ]; then $(MAKE) -C runtime fullclean; fi
