@@ -34,11 +34,10 @@ class SpirvGpuTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from("<I", binary)[0], 0x07230203)
         self.assertEqual(len(binary) % 4, 0)
 
-    def test_division_stays_a_cpu_fallback_until_checked_lowering_exists(self):
+    def test_checked_integer_division_emits_an_error_buffer_kernel(self):
         _, manifest, modules = self.run_gpu_dump("let x = array [i : 20] i / 2\n")
-        self.assertFalse(manifest["kernels"][0]["eligible"])
-        self.assertIn("checked", manifest["kernels"][0]["reason"])
-        self.assertEqual(modules, {})
+        self.assertTrue(manifest["kernels"][0]["eligible"])
+        self.assertIn("jpl_kernel_0.spv", modules)
 
     def test_rank_one_int_input_can_chain_gpu_array_loops(self):
         _, manifest, modules = self.run_gpu_dump(
@@ -80,6 +79,21 @@ class SpirvGpuTests(unittest.TestCase):
             "}\n"
             "let values = array [i : 8] twice(i)\n")
         self.assertTrue(manifest["kernels"][0]["eligible"])
+        self.assertIn("jpl_kernel_0.spv", modules)
+
+    def test_sum_emits_a_gpu_map_for_the_deterministic_host_fold(self):
+        _, manifest, modules = self.run_gpu_dump("show sum [i : 32] i * 3\n")
+        kernel = manifest["kernels"][0]
+        self.assertTrue(kernel["eligible"])
+        self.assertEqual(kernel["kind"], "sum")
+        self.assertIn("jpl_kernel_0.spv", modules)
+
+    def test_rgba_output_uses_the_defined_32_byte_gpu_layout(self):
+        _, manifest, modules = self.run_gpu_dump(
+            "let pixels = array [i : 2] rgba {to_float(i), 0.0, 0.0, 1.0}\n")
+        kernel = manifest["kernels"][0]
+        self.assertTrue(kernel["eligible"])
+        self.assertEqual(kernel["result_type"], "rgba")
         self.assertIn("jpl_kernel_0.spv", modules)
 
 

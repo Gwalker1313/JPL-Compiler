@@ -63,6 +63,27 @@ class LLVMBackendTests(unittest.TestCase):
             ir = source.with_suffix(".ll").read_text(encoding="utf-8")
             self.assertIn("@jpl_gpu_dispatch_i64_multi_file", ir)
 
+    def test_gpu_sum_preserves_the_cpu_fold_as_a_runtime_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "sum.jpl"
+            source.write_text("show sum [i : 32] i * 3\n", encoding="utf-8")
+            subprocess.run([sys.executable, str(ROOT / "src" / "compiler.py"),
+                            "-c", "-g", "-k", str(source)], cwd=ROOT, check=True)
+            ir = source.with_suffix(".ll").read_text(encoding="utf-8")
+            self.assertIn("sumgpu", ir)
+            self.assertIn("@jpl_gpu_release", ir)
+
+    def test_rgba_loop_uses_the_gpu_layout_dispatch_abi(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "rgba.jpl"
+            source.write_text(
+                "let pixels = array [i : 2] rgba {to_float(i), 0.0, 0.0, 1.0}\n"
+                "show pixels[1].r\n", encoding="utf-8")
+            subprocess.run([sys.executable, str(ROOT / "src" / "compiler.py"),
+                            "-c", "-g", "-k", str(source)], cwd=ROOT, check=True)
+            self.assertIn("@jpl_gpu_dispatch_rgba_multi_dims_file",
+                          source.with_suffix(".ll").read_text(encoding="utf-8"))
+
     def test_float_loop_has_gpu_dispatch_with_cpu_fallback_abi(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "float.jpl"

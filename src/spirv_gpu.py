@@ -14,7 +14,7 @@ import struct
 
 from ast_nodes import (ArrayIndexExpr, ArrayLoopExpr, ArrayType, BinopExpr, BoolType, CallExpr, Expr,
                        FloatExpr, FloatType, IfExpr, IntExpr, IntType,
-                       LoopBinding, SumLoopExpr, UnopExpr, VarExpr)
+                       LoopBinding, SumLoopExpr, StructLiteralExpr, StructType, UnopExpr, VarExpr)
 from ast_nodes import LetStmt, ReturnStmt
 
 
@@ -30,6 +30,8 @@ def _type_name(type_node):
         return "float"
     if isinstance(type_node, BoolType):
         return "bool"
+    if isinstance(type_node, StructType) and type_node.name == "rgba":
+        return "rgba"
     return type(type_node).__name__
 
 
@@ -118,7 +120,7 @@ class KernelAnalyzer:
     remain CPU fallbacks.
     """
 
-    _SUPPORTED_OPS = frozenset(("+", "-", "*", "<", ">", "<=", ">=", "==", "!="))
+    _SUPPORTED_OPS = frozenset(("+", "-", "*", "/", "%", "<", ">", "<=", ">=", "==", "!="))
 
     def analyze(self, program):
         from ast_nodes import FnCmd
@@ -160,13 +162,9 @@ class KernelAnalyzer:
                                 reason is None, reason)
 
     def _unsupported_reason(self, loop, body):
-        # A reduction needs an explicitly specified reduction tree (and, for
-        # `/` or `%`, an error buffer).  Emitting a map module here without
-        # wiring it into LLVM would falsely advertise GPU execution.
-        if isinstance(loop, SumLoopExpr):
-            return "GPU reductions are not yet wired through the deterministic reduction ABI", None
-        if not isinstance(body.type, (IntType, FloatType)):
-            return "only scalar int and float array results are emitted", None
+        rgba = isinstance(body.type, StructType) and body.type.name == "rgba"
+        if not isinstance(body.type, (IntType, FloatType)) and not rgba:
+            return "only scalar values and rgba array results are emitted", None
         if len(loop.bindings) > 4:
             return "at most four dimensions are currently representable in a kernel", None
         # Rank-one kernels consume only GlobalInvocationId and the total count
@@ -204,8 +202,11 @@ class KernelAnalyzer:
                 return "nested loops are not emitted in this phase", None
             if isinstance(node, BinopExpr) and node.op not in self._SUPPORTED_OPS:
                 return f"operator '{node.op}' requires checked or control-flow lowering", None
+            if isinstance(node, BinopExpr) and node.op in ("/", "%") and not isinstance(node.type, IntType):
+                return "only checked integer division and modulo are emitted", None
             if not isinstance(node, (ArrayLoopExpr, ArrayIndexExpr, IntExpr, FloatExpr,
-                                     VarExpr, UnopExpr, BinopExpr, IfExpr, CallExpr)):
+                                     VarExpr, UnopExpr, BinopExpr, IfExpr, CallExpr,
+                                     StructLiteralExpr)):
                 return f"{type(node).__name__} is not in the scalar emitter subset", None
         return None, input_names
 
@@ -311,30 +312,35 @@ class SpirvEmitter:
         module = _Module()
         # Capabilities and module declarations.
         module.emit(17, 1, section="capability")  # OpCapability Shader
-        module.emit(17, 11 if descriptor.result_type == "int" else 10,
-                    section="capability")
+        module.emit(17, 21, section="capability")  # OpCapability AtomicStorage
+        module.emit(17, 11, section="capability")  # Int64 loop indices
+        if descriptor.result_type != "int":
+            module.emit(17, 10, section="capability")  # Float64 values/rgba
         module.emit(14, 0, 1, section="memory")  # OpMemoryModel Logical GLSL450
 
-        void = module.id(); bool_type = module.id(); uint = module.id(); int64 = module.id(); uint64 = module.id(); float64 = module.id()
-        v3uint = module.id(); runtime_array = module.id(); output_struct = module.id()
+        void = module.id(); bool_type = module.id(); uint = module.id(); int64 = module.id(); uint64 = module.id(); float64 = module.id(); rgba_type = module.id()
+        module.rgba_type = rgba_type
+        v3uint = module.id(); runtime_array = module.id(); output_struct = module.id(); error_array = module.id(); error_struct = module.id()
         push_struct = module.id(); ptr_output = module.id(); ptr_push = module.id()
-        ptr_input_v3 = module.id(); ptr_push_uint = module.id(); ptr_value = module.id()
+        ptr_input_v3 = module.id(); ptr_push_uint = module.id(); ptr_value = module.id(); ptr_error = module.id(); ptr_error_uint = module.id()
         fn_type = module.id(); function = module.id(); entry = module.id()
-        output = module.id(); input_buffers = {name: module.id() for name in input_names}
+        output = module.id(); input_buffers = {name: module.id() for name in input_names}; error_buffer = module.id()
         push = module.id(); global_id = module.id()
-        uint_zero = module.id(); uint_0_member = module.id()
+        uint_zero = module.id(); uint_one = module.id(); uint_0_member = module.id(); int_zero = module.id()
 
-        value_type = int64 if descriptor.result_type == "int" else float64
+        value_type = int64 if descriptor.result_type == "int" else (rgba_type if descriptor.result_type == "rgba" else float64)
         # Type declarations.
         module.emit(19, void); module.emit(20, bool_type); module.emit(21, uint, 32, 0)
-        if descriptor.result_type == "int":
-            module.emit(21, int64, 64, 1)
-            module.emit(21, uint64, 64, 0)
-        else:
-            module.emit(22, float64, 64)
+        module.emit(21, int64, 64, 1)
+        module.emit(21, uint64, 64, 0)
+        if descriptor.result_type != "int": module.emit(22, float64, 64)
+        if descriptor.result_type == "rgba":
+            module.emit(30, rgba_type, float64, float64, float64, float64)
         module.emit(23, v3uint, uint, 3)
         module.emit(29, runtime_array, value_type)  # OpTypeRuntimeArray
         module.emit(30, output_struct, runtime_array)
+        module.emit(29, error_array, uint)
+        module.emit(30, error_struct, error_array)
         module.emit(30, push_struct, uint, uint, uint, uint, uint)
         # SPIR-V 1.0 represents Vulkan storage buffers as Uniform pointers
         # decorated BufferBlock. StorageBuffer needs a newer SPIR-V version.
@@ -343,25 +349,36 @@ class SpirvEmitter:
         module.emit(32, ptr_input_v3, 1, v3uint)
         module.emit(32, ptr_push_uint, 9, uint)
         module.emit(32, ptr_value, 2, value_type)
+        module.emit(32, ptr_error, 2, error_struct)
+        module.emit(32, ptr_error_uint, 2, uint)
         module.emit(33, fn_type, void)
         # Layout/decorations: std430 output buffer and a four-byte push block.
-        module.emit(71, runtime_array, 6, 8, section="annotation")
+        module.emit(71, runtime_array, 6, 32 if descriptor.result_type == "rgba" else 8, section="annotation")
+        if descriptor.result_type == "rgba":
+            for member in range(4): module.emit(72, rgba_type, member, 35, member * 8, section="annotation")
         module.emit(71, output_struct, 3, section="annotation")  # BufferBlock
         module.emit(72, output_struct, 0, 35, 0, section="annotation")
+        module.emit(71, error_array, 6, 4, section="annotation")
+        module.emit(71, error_struct, 3, section="annotation")
+        module.emit(72, error_struct, 0, 35, 0, section="annotation")
         module.emit(71, output, 34, 0, section="annotation")
         module.emit(71, output, 33, 0, section="annotation")
         for binding, input_buffer in enumerate(input_buffers.values(), 1):
             module.emit(71, input_buffer, 34, 0, section="annotation")
             module.emit(71, input_buffer, 33, binding, section="annotation")
+        module.emit(71, error_buffer, 34, 0, section="annotation")
+        module.emit(71, error_buffer, 33, len(input_names) + 1, section="annotation")
         module.emit(71, push_struct, 2, section="annotation")
         for member in range(5):
             module.emit(72, push_struct, member, 35, member * 4, section="annotation")
         module.emit(71, global_id, 11, 28, section="annotation")  # GlobalInvocationId
         # Constants and global variables.
-        module.emit(43, uint, uint_zero, 0); module.emit(43, uint, uint_0_member, 0)
+        module.emit(43, uint, uint_zero, 0); module.emit(43, uint, uint_one, 1); module.emit(43, uint, uint_0_member, 0)
+        module.emit(43, int64, int_zero, 0, 0)
         module.emit(59, ptr_output, output, 2); module.emit(59, ptr_push, push, 9)
         for input_buffer in input_buffers.values():
             module.emit(59, ptr_output, input_buffer, 2)
+        module.emit(59, ptr_error, error_buffer, 2)
         module.emit(59, ptr_input_v3, global_id, 1)
         module.emit(15, 5, entry, *module.string("main"), global_id,
                     section="entry")
@@ -381,7 +398,8 @@ class SpirvEmitter:
         module.emit(248, label_write, section="function")
         expression = self._expression(module, getattr(loop, 'gpu_body', loop.body), loop.bindings,
                                       gid, uint, int64, uint64, float64, input_buffers,
-                                      uint_zero, ptr_value, push, ptr_push_uint)
+                                      uint_zero, ptr_value, push, ptr_push_uint, error_buffer,
+                                      ptr_error_uint, uint_one, int_zero)
         value_ptr = module.id()
         module.emit(65, ptr_value, value_ptr, output, uint_zero, gid, section="function")
         module.emit(62, value_ptr, expression, section="function")
@@ -391,7 +409,8 @@ class SpirvEmitter:
         return module.binary()
 
     def _expression(self, module, expr, bindings, gid, uint, int64, uint64, float64,
-                    input_buffers, uint_zero, ptr_value, push, ptr_push_uint):
+                    input_buffers, uint_zero, ptr_value, push, ptr_push_uint, error_buffer,
+                    ptr_error_uint, uint_one, int_zero):
         if isinstance(expr, VarExpr):
             position = next((i for i, binding in enumerate(bindings)
                              if binding.name == expr.name), None)
@@ -426,12 +445,21 @@ class SpirvEmitter:
             result = module.id(); lo, hi = struct.unpack("<II", struct.pack("<d", expr.value))
             module.emit(43, float64, result, lo, hi)
             return result
+        if isinstance(expr, StructLiteralExpr) and expr.struct_name == "rgba":
+            fields = [self._expression(module, field, bindings, gid, uint, int64,
+                                       uint64, float64, input_buffers, uint_zero,
+                                       ptr_value, push, ptr_push_uint, error_buffer,
+                                       ptr_error_uint, uint_one, int_zero)
+                      for field in expr.fields]
+            result = module.id()
+            module.emit(80, module.rgba_type, result, *fields, section="function")
+            return result
         if isinstance(expr, CallExpr) and expr.function_name == "to_float":
             # The loop index originates as an unsigned 32-bit invocation ID
             # and is known non-negative, so the unsigned conversion is exactly
             # the JPL int-to-float conversion for this emitted subset.
             index = self._expression(module, expr.args[0], bindings, gid, uint, int64,
-                                     uint64, float64, input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
+                                     uint64, float64, input_buffers, uint_zero, ptr_value, push, ptr_push_uint, error_buffer, ptr_error_uint, uint_one, int_zero)
             result = module.id()
             module.emit(111, float64, result, index, section="function")  # OpConvertSToF
             return result
@@ -448,16 +476,16 @@ class SpirvEmitter:
             return result
         if isinstance(expr, UnopExpr) and expr.op == "-":
             operand = self._expression(module, expr.operand, bindings, gid, uint, int64, uint64, float64,
-                                       input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
+                                       input_buffers, uint_zero, ptr_value, push, ptr_push_uint, error_buffer, ptr_error_uint, uint_one, int_zero)
             result = module.id(); opcode = 127 if isinstance(expr.type, IntType) else 126
             module.emit(opcode, int64 if isinstance(expr.type, IntType) else float64, result, operand,
                         section="function")
             return result
         if isinstance(expr, BinopExpr):
             left = self._expression(module, expr.left, bindings, gid, uint, int64, uint64, float64,
-                                    input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
+                                    input_buffers, uint_zero, ptr_value, push, ptr_push_uint, error_buffer, ptr_error_uint, uint_one, int_zero)
             right = self._expression(module, expr.right, bindings, gid, uint, int64, uint64, float64,
-                                     input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
+                                     input_buffers, uint_zero, ptr_value, push, ptr_push_uint, error_buffer, ptr_error_uint, uint_one, int_zero)
             if expr.op in ("<", ">", "<=", ">=", "==", "!="):
                 result = module.id()
                 integer = isinstance(expr.left.type, IntType)
@@ -469,6 +497,21 @@ class SpirvEmitter:
                               "==": 180, "!=": 182}[expr.op]
                 # Bool type is the first allocated ID in every module.
                 module.emit(opcode, 2, result, left, right, section="function")
+                return result
+            if expr.op in ("/", "%") and isinstance(expr.type, IntType):
+                nonzero = module.id(); module.emit(171, 2, nonzero, right, int_zero, section="function")
+                good = module.id(); bad = module.id(); done = module.id()
+                module.emit(247, done, 0, section="function")
+                module.emit(250, nonzero, good, bad, section="function")
+                module.emit(248, good, section="function")
+                quotient = module.id(); module.emit(135 if expr.op == "/" else 139, int64, quotient, left, right, section="function")
+                module.emit(249, done, section="function")
+                module.emit(248, bad, section="function")
+                error_ptr = module.id(); module.emit(65, ptr_error_uint, error_ptr, error_buffer, uint_zero, uint_zero, section="function")
+                ignored = module.id(); module.emit(242, uint, ignored, error_ptr, uint_one, uint_zero, uint_one, section="function")
+                module.emit(249, done, section="function")
+                module.emit(248, done, section="function")
+                result = module.id(); module.emit(245, int64, result, quotient, good, int_zero, bad, section="function")
                 return result
             integer = isinstance(expr.type, IntType)
             opcode = {"+": 128 if integer else 129, "-": 130 if integer else 131,
@@ -484,11 +527,11 @@ class SpirvEmitter:
             return result
         if isinstance(expr, IfExpr):
             condition = self._expression(module, expr.condition, bindings, gid, uint, int64,
-                                         uint64, float64, input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
+                                         uint64, float64, input_buffers, uint_zero, ptr_value, push, ptr_push_uint, error_buffer, ptr_error_uint, uint_one, int_zero)
             yes = self._expression(module, expr.then_branch, bindings, gid, uint, int64,
-                                   uint64, float64, input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
+                                   uint64, float64, input_buffers, uint_zero, ptr_value, push, ptr_push_uint, error_buffer, ptr_error_uint, uint_one, int_zero)
             no = self._expression(module, expr.else_branch, bindings, gid, uint, int64,
-                                  uint64, float64, input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
+                                  uint64, float64, input_buffers, uint_zero, ptr_value, push, ptr_push_uint, error_buffer, ptr_error_uint, uint_one, int_zero)
             result = module.id()
             module.emit(169, int64 if isinstance(expr.type, IntType) else float64,
                         result, condition, yes, no, section="function")

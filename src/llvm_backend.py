@@ -65,6 +65,7 @@ entry:
                            'declare ptr @jpl_gpu_dispatch_f64_multi_file(ptr, i32, ptr, ptr, i32)',
                            'declare ptr @jpl_gpu_dispatch_i64_multi_dims_file(ptr, i32, ptr, ptr, i32, ptr, i32)',
                            'declare ptr @jpl_gpu_dispatch_f64_multi_dims_file(ptr, i32, ptr, ptr, i32, ptr, i32)',
+                           'declare ptr @jpl_gpu_dispatch_rgba_multi_dims_file(ptr, i32, ptr, ptr, i32, ptr, i32)',
                            'declare void @jpl_gpu_retain(ptr)',
                            'declare void @jpl_gpu_release(ptr)',
                            'declare void @jpl_gpu_shutdown()']
@@ -204,10 +205,10 @@ class _Function:
             for bound in bounds:
                 product=self.tmp(); self.emit(f'{product} = mul i64 {count}, {bound}'); count=product
             element_type=self.b.typ(x.body.type); bytes=self.allocation_bytes(count, element_type)
-            gpu = self.b.gpu_enabled and hasattr(x, 'gpu_kernel_id') and len(x.bindings) <= 4 and element_type in ('i64', 'double')
+            gpu = self.b.gpu_enabled and hasattr(x, 'gpu_kernel_id') and len(x.bindings) <= 4 and element_type in ('i64', 'double', '%struct.rgba')
             if gpu:
                 path,path_length=self.b.kernel_path(x.gpu_kernel_id); path_ptr=self.strptr_placeholder(path, path_length); count32=self.tmp(); self.emit(f'{count32} = trunc i64 {count} to i32'); gpu_data=self.tmp(); input_names=getattr(x, 'gpu_input_names', [])
-                dispatcher = 'i64' if element_type == 'i64' else 'f64'
+                dispatcher = 'i64' if element_type == 'i64' else ('f64' if element_type == 'double' else 'rgba')
                 dimension_array_type=f'[{len(bounds)} x i64]'; dimensions=self.tmp(); self.emit(f'{dimensions} = alloca {dimension_array_type}')
                 for dimension_index,bound in enumerate(bounds):
                     dimension_slot=self.tmp(); self.emit(f'{dimension_slot} = getelementptr {dimension_array_type}, ptr {dimensions}, i64 0, i64 {dimension_index}'); self.emit(f'store i64 {bound}, ptr {dimension_slot}')
@@ -240,13 +241,41 @@ class _Function:
             count='1'
             for bound in bounds:
                 product=self.tmp(); self.emit(f'{product} = mul i64 {count}, {bound}'); count=product
+            value_type=self.b.typ(x.body.type)
+            gpu = (self.b.gpu_enabled and hasattr(x, 'gpu_kernel_id') and
+                   len(x.bindings) <= 4 and value_type in ('i64', 'double'))
+            if gpu:
+                path,path_length=self.b.kernel_path(x.gpu_kernel_id); path_ptr=self.strptr_placeholder(path, path_length)
+                count32=self.tmp(); self.emit(f'{count32} = trunc i64 {count} to i32')
+                dispatcher='i64' if value_type == 'i64' else 'f64'; input_names=getattr(x, 'gpu_input_names', [])
+                dimension_array_type=f'[{len(bounds)} x i64]'; dimensions=self.tmp(); self.emit(f'{dimensions} = alloca {dimension_array_type}')
+                for dimension_index,bound in enumerate(bounds):
+                    dimension_slot=self.tmp(); self.emit(f'{dimension_slot} = getelementptr {dimension_array_type}, ptr {dimensions}, i64 0, i64 {dimension_index}'); self.emit(f'store i64 {bound}, ptr {dimension_slot}')
+                if input_names:
+                    inputs=self.tmp(); counts=self.tmp(); input_array_type=f'[{len(input_names)} x ptr]'; count_array_type=f'[{len(input_names)} x i64]'; self.emit(f'{inputs} = alloca {input_array_type}'); self.emit(f'{counts} = alloca {count_array_type}')
+                    for input_index,input_name in enumerate(input_names):
+                        input_type,input_value=self.val[input_name]; input_count=self.tmp(); self.emit(f'{input_count} = extractvalue {input_type} {input_value}, 0'); input_data=self.tmp(); self.emit(f'{input_data} = extractvalue {input_type} {input_value}, {input_type.count("i64")}'); input_slot=self.tmp(); count_slot=self.tmp(); self.emit(f'{input_slot} = getelementptr {input_array_type}, ptr {inputs}, i64 0, i64 {input_index}'); self.emit(f'store ptr {input_data}, ptr {input_slot}'); self.emit(f'{count_slot} = getelementptr {count_array_type}, ptr {counts}, i64 0, i64 {input_index}'); self.emit(f'store i64 {input_count}, ptr {count_slot}')
+                    gpu_data=self.tmp(); self.emit(f'{gpu_data} = call ptr @jpl_gpu_dispatch_{dispatcher}_multi_dims_file(ptr {path_ptr}, i32 {count32}, ptr {inputs}, ptr {counts}, i32 {len(input_names)}, ptr {dimensions}, i32 {len(bounds)})')
+                else:
+                    gpu_data=self.tmp(); self.emit(f'{gpu_data} = call ptr @jpl_gpu_dispatch_{dispatcher}_multi_dims_file(ptr {path_ptr}, i32 {count32}, ptr null, ptr null, i32 0, ptr {dimensions}, i32 {len(bounds)})')
+                gpu_ok=self.tmp(); self.emit(f'{gpu_ok} = icmp ne ptr {gpu_data}, null')
             start=next((line[:-1] for line in reversed(self.lines) if line.endswith(':')), 'entry')
-            value_type=self.b.typ(x.body.type); zero='0' if value_type == 'i64' else '0.0'
+            zero='0' if value_type == 'i64' else '0.0'
             head,body,back,done=self.block('sumhead'),self.block('sumbody'),self.block('sumback'),self.block('sumend'); next_index=self.tmp(); next_sum=self.tmp(); self.emit(f'br label %{head}'); self.lines.append(head+':'); index=self.tmp(); total=self.tmp(); self.emit(f'{index} = phi i64 [0, %{start}], [{next_index}, %{back}]'); self.emit(f'{total} = phi {value_type} [{zero}, %{start}], [{next_sum}, %{back}]'); test=self.tmp(); self.emit(f'{test} = icmp slt i64 {index}, {count}'); self.emit(f'br i1 {test}, label %{body}, label %{done}'); self.lines.append(body+':')
             old={binding.name:self.val.get(binding.name) for binding in x.bindings}; remaining=index
+            if gpu:
+                gpu_value,cpu_value,value_join=self.block('sumgpu'),self.block('sumcpu'),self.block('sumvalue')
+                self.emit(f'br i1 {gpu_ok}, label %{gpu_value}, label %{cpu_value}')
+                self.lines.append(gpu_value+':'); pointer=self.tmp(); self.emit(f'{pointer} = getelementptr {value_type}, ptr {gpu_data}, i64 {index}'); gpu_result=self.tmp(); self.emit(f'{gpu_result} = load {value_type}, ptr {pointer}'); self.emit(f'br label %{value_join}')
+                self.lines.append(cpu_value+':')
             for binding,bound in reversed(list(zip(x.bindings,bounds))):
                 variable=self.tmp(); self.emit(f'{variable} = srem i64 {remaining}, {bound}'); self.val[binding.name]=('i64',variable); quotient=self.tmp(); self.emit(f'{quotient} = sdiv i64 {remaining}, {bound}'); remaining=quotient
-            _,value=self.expr(x.body); self.emit(f'br label %{back}'); self.lines.append(back+':'); self.emit(f'{next_sum} = {"add" if value_type == "i64" else "fadd"} {value_type} {total}, {value}'); self.emit(f'{next_index} = add i64 {index}, 1'); self.emit(f'br label %{head}'); self.lines.append(done+':')
+            _,cpu_result=self.expr(x.body)
+            if gpu:
+                cpu_exit=self.current_block(); self.emit(f'br label %{value_join}'); self.lines.append(value_join+':'); value=self.tmp(); self.emit(f'{value} = phi {value_type} [{gpu_result}, %{gpu_value}], [{cpu_result}, %{cpu_exit}]')
+            else: value=cpu_result
+            self.emit(f'br label %{back}'); self.lines.append(back+':'); self.emit(f'{next_sum} = {"add" if value_type == "i64" else "fadd"} {value_type} {total}, {value}'); self.emit(f'{next_index} = add i64 {index}, 1'); self.emit(f'br label %{head}'); self.lines.append(done+':')
+            if gpu: self.emit(f'call void @jpl_gpu_release(ptr {gpu_data})')
             for binding in x.bindings:
                 if old[binding.name] is None: del self.val[binding.name]
                 else: self.val[binding.name]=old[binding.name]

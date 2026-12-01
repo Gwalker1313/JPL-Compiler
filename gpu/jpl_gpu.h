@@ -53,6 +53,11 @@ double *jpl_gpu_dispatch_f64_multi_dims_file(const char *spv_path, uint32_t elem
                                              const uint64_t *input_counts,
                                              uint32_t input_count,
                                              const uint64_t *dimensions, uint32_t rank);
+void *jpl_gpu_dispatch_rgba_multi_dims_file(const char *spv_path, uint32_t element_count,
+                                            const void *const *inputs,
+                                            const uint64_t *input_counts,
+                                            uint32_t input_count,
+                                            const uint64_t *dimensions, uint32_t rank);
 int jpl_gpu_launch_i64_file(const char *spv_path, uint32_t element_count,
                             int64_t *output);
 

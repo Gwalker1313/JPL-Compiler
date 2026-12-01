@@ -210,14 +210,14 @@ static cached_kernel *get_cached_kernel(const char *path, int input_count, int *
   }
   free(code);
   if (input_count < 0 || input_count > 16) goto fail;
-  VkDescriptorSetLayoutBinding bindings[17] = {0};
-  for (int i = 0; i <= input_count; i++) bindings[i] =
+  VkDescriptorSetLayoutBinding bindings[18] = {0};
+  for (int i = 0; i <= input_count + 1; i++) bindings[i] =
     (VkDescriptorSetLayoutBinding) {.binding = (uint32_t)i,
       .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1,
       .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
   VkDescriptorSetLayoutCreateInfo layout_info = {
     .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    .bindingCount = (uint32_t) input_count + 1, .pBindings = bindings,
+    .bindingCount = (uint32_t) input_count + 2, .pBindings = bindings,
   };
   VkPushConstantRange range = {
     .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .size = 5 * sizeof(uint32_t),
@@ -277,7 +277,7 @@ fail_pipeline: vkDestroyPipeline(device,pipeline,0); fail_pipeline_layout: vkDes
 static void *dispatch_file(const char *path, uint32_t count,
                            const void *const *inputs, const uint64_t *input_counts,
                            uint32_t input_count, const uint64_t *dimensions,
-                           uint32_t rank, int requires_float64) {
+                           uint32_t rank, int requires_float64, size_t element_size) {
   if (!count || !jpl_gpu_supports(0, requires_float64)) return 0;
   if (input_count > 16 || rank > 4) return 0;
   uint32_t push_constants[5] = {count, 1, 1, 1, 1};
@@ -300,11 +300,13 @@ static void *dispatch_file(const char *path, uint32_t count,
 
   VkBuffer buffer = 0;
   VkDeviceMemory memory = 0;
+  VkBuffer error_buffer = 0;
+  VkDeviceMemory error_memory = 0;
   VkDescriptorPool pool = 0;
   VkCommandBuffer command = 0;
   VkBufferCreateInfo buffer_info = {
     .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-    .size = (VkDeviceSize) count * sizeof(uint64_t),
+    .size = (VkDeviceSize) count * element_size,
     .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
     .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
   };
@@ -321,9 +323,31 @@ static void *dispatch_file(const char *path, uint32_t count,
   };
   if (!okay(vkAllocateMemory(device, &allocation, 0, &memory)) ||
       !okay(vkBindBufferMemory(device, buffer, memory, 0))) goto fail;
+  VkBufferCreateInfo error_info = {
+    .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = sizeof(uint32_t),
+    .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+  };
+  if (!okay(vkCreateBuffer(device, &error_info, 0, &error_buffer))) goto fail;
+  VkMemoryRequirements error_requirements;
+  vkGetBufferMemoryRequirements(device, error_buffer, &error_requirements);
+  uint32_t error_type = memory_type(error_requirements.memoryTypeBits,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  if (error_type == UINT32_MAX) goto fail;
+  VkMemoryAllocateInfo error_allocation = {
+    .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+    .allocationSize = error_requirements.size, .memoryTypeIndex = error_type,
+  };
+  if (!okay(vkAllocateMemory(device, &error_allocation, 0, &error_memory)) ||
+      !okay(vkBindBufferMemory(device, error_buffer, error_memory, 0))) goto fail;
+  void *error_mapped = 0;
+  if (!okay(vkMapMemory(device, error_memory, 0, sizeof(uint32_t), 0, &error_mapped))) goto fail;
+  *(uint32_t *)error_mapped = 0;
+  vkUnmapMemory(device, error_memory);
 
   VkDescriptorPoolSize pool_size = {
-    .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = input_count + 1,
+    .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = input_count + 2,
   };
   VkDescriptorPoolCreateInfo pool_info = {
     .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -337,17 +361,18 @@ static void *dispatch_file(const char *path, uint32_t count,
   };
   VkDescriptorSet set;
   if (!okay(vkAllocateDescriptorSets(device, &set_info, &set))) goto fail;
-  VkDescriptorBufferInfo buffer_descriptors[17] = {0};
-  VkWriteDescriptorSet writes[17] = {0};
+  VkDescriptorBufferInfo buffer_descriptors[18] = {0};
+  VkWriteDescriptorSet writes[18] = {0};
   buffer_descriptors[0] = (VkDescriptorBufferInfo) {.buffer = buffer, .range = VK_WHOLE_SIZE};
   for (uint32_t i = 0; i < input_count; i++)
     buffer_descriptors[i + 1] = (VkDescriptorBufferInfo) {.buffer = input_buffers[i], .range = VK_WHOLE_SIZE};
-  for (uint32_t i = 0; i <= input_count; i++) writes[i] =
+  buffer_descriptors[input_count + 1] = (VkDescriptorBufferInfo) {.buffer = error_buffer, .range = sizeof(uint32_t)};
+  for (uint32_t i = 0; i <= input_count + 1; i++) writes[i] =
     (VkWriteDescriptorSet) {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
       .dstSet = set, .dstBinding = i, .descriptorCount = 1,
       .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
       .pBufferInfo = &buffer_descriptors[i]};
-  vkUpdateDescriptorSets(device, input_count + 1, writes, 0, 0);
+  vkUpdateDescriptorSets(device, input_count + 2, writes, 0, 0);
 
   if (!command_pool) {
     VkCommandPoolCreateInfo command_pool_info = {
@@ -378,6 +403,12 @@ static void *dispatch_file(const char *path, uint32_t count,
   };
   if (!okay(vkQueueSubmit(queue, 1, &submit, 0)) ||
       !okay(vkQueueWaitIdle(queue))) goto fail;
+  if (!okay(vkMapMemory(device, error_memory, 0, sizeof(uint32_t), 0, &error_mapped))) goto fail;
+  int shader_failed = *(const uint32_t *)error_mapped != 0;
+  vkUnmapMemory(device, error_memory);
+  vkFreeMemory(device, error_memory, 0); error_memory = 0;
+  vkDestroyBuffer(device, error_buffer, 0); error_buffer = 0;
+  if (shader_failed) goto fail;
   void *mapped = 0;
   if (!okay(vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &mapped))) goto fail;
   vkFreeCommandBuffers(device, command_pool, 1, &command);
@@ -392,55 +423,63 @@ static void *dispatch_file(const char *path, uint32_t count,
 fail:
   if (command) vkFreeCommandBuffers(device, command_pool, 1, &command);
   if (pool) vkDestroyDescriptorPool(device, pool, 0);
+  if (error_memory) vkFreeMemory(device, error_memory, 0);
+  if (error_buffer) vkDestroyBuffer(device, error_buffer, 0);
   if (memory) vkFreeMemory(device, memory, 0);
   if (buffer) vkDestroyBuffer(device, buffer, 0);
   return 0;
 }
 
 int64_t *jpl_gpu_dispatch_i64_file(const char *path, uint32_t count) {
-  return dispatch_file(path, count, 0, 0, 0, 0, 0, 0);
+  return dispatch_file(path, count, 0, 0, 0, 0, 0, 0, 8);
 }
 
 int64_t *jpl_gpu_dispatch_i64_unary_file(const char *path, uint32_t count,
                                          const int64_t *input, uint64_t input_count) {
   const void *inputs[] = {input}; uint64_t counts[] = {input_count};
-  return dispatch_file(path, count, inputs, counts, 1, 0, 0, 0);
+  return dispatch_file(path, count, inputs, counts, 1, 0, 0, 0, 8);
 }
 
 double *jpl_gpu_dispatch_f64_file(const char *path, uint32_t count) {
-  return dispatch_file(path, count, 0, 0, 0, 0, 0, 1);
+  return dispatch_file(path, count, 0, 0, 0, 0, 0, 1, 8);
 }
 
 double *jpl_gpu_dispatch_f64_unary_file(const char *path, uint32_t count,
                                         const double *input, uint64_t input_count) {
   const void *inputs[] = {input}; uint64_t counts[] = {input_count};
-  return dispatch_file(path, count, inputs, counts, 1, 0, 0, 1);
+  return dispatch_file(path, count, inputs, counts, 1, 0, 0, 1, 8);
 }
 
 int64_t *jpl_gpu_dispatch_i64_multi_file(const char *path, uint32_t count,
                                          const void *const *inputs,
                                          const uint64_t *input_counts,
                                          uint32_t input_count) {
-  return dispatch_file(path, count, inputs, input_counts, input_count, 0, 0, 0);
+  return dispatch_file(path, count, inputs, input_counts, input_count, 0, 0, 0, 8);
 }
 
 double *jpl_gpu_dispatch_f64_multi_file(const char *path, uint32_t count,
                                         const void *const *inputs,
                                         const uint64_t *input_counts,
                                         uint32_t input_count) {
-  return dispatch_file(path, count, inputs, input_counts, input_count, 0, 0, 1);
+  return dispatch_file(path, count, inputs, input_counts, input_count, 0, 0, 1, 8);
 }
 
 int64_t *jpl_gpu_dispatch_i64_multi_dims_file(const char *path, uint32_t count,
                                               const void *const *inputs, const uint64_t *input_counts,
                                               uint32_t input_count, const uint64_t *dimensions, uint32_t rank) {
-  return dispatch_file(path, count, inputs, input_counts, input_count, dimensions, rank, 0);
+  return dispatch_file(path, count, inputs, input_counts, input_count, dimensions, rank, 0, 8);
 }
 
 double *jpl_gpu_dispatch_f64_multi_dims_file(const char *path, uint32_t count,
                                              const void *const *inputs, const uint64_t *input_counts,
                                              uint32_t input_count, const uint64_t *dimensions, uint32_t rank) {
-  return dispatch_file(path, count, inputs, input_counts, input_count, dimensions, rank, 1);
+  return dispatch_file(path, count, inputs, input_counts, input_count, dimensions, rank, 1, 8);
+}
+
+void *jpl_gpu_dispatch_rgba_multi_dims_file(const char *path, uint32_t count,
+                                            const void *const *inputs, const uint64_t *input_counts,
+                                            uint32_t input_count, const uint64_t *dimensions, uint32_t rank) {
+  return dispatch_file(path, count, inputs, input_counts, input_count, dimensions, rank, 1, 32);
 }
 
 int jpl_gpu_launch_i64_file(const char *path, uint32_t count, int64_t *out) {
