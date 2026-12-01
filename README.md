@@ -94,9 +94,69 @@ python3 src/compiler.py -c -g tests/array_loop.jpl
 JPLGPUDEBUG=1 arch -x86_64 tests/array_loop
 ```
 
-The GPU path is currently conservative: rank-1 integer array loops in the
-supported SPIR-V subset can dispatch through Vulkan, and a subsequent eligible
-map may consume one matching GPU-backed array without an intermediate host
-copy. Rank-1 float maps use the same path on devices with `shaderFloat64`;
-they automatically use CPU lowering elsewhere. See
-[`docs/running.md`](docs/running.md) for validation and benchmarking.
+## Current capability
+
+`-c` uses direct LLVM IR lowering (`llvm-as` → `llc` → `clang`) and links the
+JPL C runtime. The CPU backend supports the JPL scalar types, functions and
+conditionals, checked integer division/modulo, arrays and multidimensional
+array/sum loops, structs, images, `show`, `print`, `time`, assertions, and
+the runtime image operations. CPU code is the semantic authority for every
+program.
+
+`-g` writes SPIR-V artifacts beside the source as `<program>.gpu/`, including
+`manifest.json`. `-c -g` additionally produces one native executable with
+automatic runtime selection: an eligible Vulkan kernel is used when dispatch
+succeeds; otherwise that exact operation executes through the LLVM CPU path.
+It is therefore safe to use `-c -g` on machines without Vulkan hardware.
+
+The Vulkan subset currently supports:
+
+- Map-style `array` loops of rank 1–4 with runtime dimensions.
+- `int` maps; `float` maps only on devices with `shaderFloat64`.
+- One to sixteen same-typed, GPU-resident input arrays and chained map loops.
+- Arithmetic, comparisons, scalar conditionals, pure JPL function inlining,
+  and checked integer `/` and `%` through a GPU error buffer plus CPU fallback.
+- `sum` loops as a GPU map followed by a deterministic sequential CPU fold.
+- `rgba` output arrays using a defined 32-byte (`r`, `g`, `b`, `a` float64)
+  storage-buffer layout. These also require `shaderFloat64`.
+
+The current GPU subset deliberately falls back to CPU for general structs,
+nested arrays, aggregate inputs, image read/write residency, logical
+short-circuiting, recursive or effectful functions, and any operation whose
+JPL behavior cannot yet be preserved in a shader. GPU-resident chaining avoids
+intermediate CPU copies, but it is not yet single-dispatch kernel fusion.
+
+The ABI rules are documented in [`docs/GPU_ABI.md`](docs/GPU_ABI.md).
+
+## GPU validation and diagnostics
+
+Check that Vulkan exposes a hardware GPU rather than a software device such as
+`llvmpipe`:
+
+```sh
+vulkaninfo --summary
+```
+
+Compile, validate, and run an eligible program:
+
+```sh
+python3 src/compiler.py -c -g tests/array_loop.jpl
+spirv-val tests/array_loop.gpu/jpl_kernel_0.spv
+JPLGPUDEBUG=1 arch -x86_64 tests/array_loop   # macOS runtime target
+```
+
+`JPLGPUDEBUG=1` reports the selected Vulkan device, feature availability,
+dispatches, cache state, and why any dispatch used CPU fallback. On Linux/WSL
+run the executable directly (without `arch -x86_64`).
+
+For a performance-oriented chained-map example:
+
+```sh
+python3 src/compiler.py -c -g gpu_benchmark.jpl
+JPLGPUDEBUG=1 ./gpu_benchmark
+```
+
+The first timed dispatch includes device and pipeline setup. Compare repeated
+cached runs and use the debug trace to confirm that kernels actually ran on
+the selected hardware GPU. See [`docs/running.md`](docs/running.md) for
+additional command details.

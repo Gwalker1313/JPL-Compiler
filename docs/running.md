@@ -46,14 +46,13 @@ cmake --build gpu/build
 
 The dispatcher creates a portability-enumerated instance on macOS and enables
 only features reported by the selected device. It can therefore report an
-integer-only M4 Pro accurately. Its standalone runner can launch the current
-rank-1 integer SPIR-V subset, and compiler-generated executables use the same
-dispatcher automatically.
+integer-only M4 Pro accurately. The standalone runner is intentionally a
+small rank-1 integer diagnostic; compiler-generated executables use the full
+dispatcher ABI automatically.
 
-## Validated integer GPU kernel workflow
+## GPU kernel workflow
 
-For a rank-1 integer loop in the currently supported GPU subset, emit and
-validate the shader before dispatching it:
+Emit and validate a shader before dispatching it:
 
 ```text
 python3 src/compiler.py -g tests/array_loop.jpl
@@ -63,23 +62,24 @@ cmake --build gpu/build
 ./gpu/build/jpl_gpu_runner tests/array_loop.gpu/jpl_kernel_0.spv 4
 ```
 
-The runner creates the storage buffer, dispatches the shader, waits for the
-queue, and prints the copied-back `int64` values. It is intentionally limited
-to integer output: a device with `shaderFloat64 = false`, such as the observed
-Apple M4 Pro Vulkan-on-Metal device, is required to use CPU fallback for float
-kernels.
+The runner creates a storage buffer, dispatches the shader, waits for the
+queue, and prints copied-back `int64` values. It is intentionally limited to
+that diagnostic format. Compiler-generated programs support rank-1–4 scalar
+maps with runtime dimensions, multi-input GPU-resident map chains, checked
+integer division/modulo, and GPU-mapped deterministic sums. Float and `rgba`
+kernels require `shaderFloat64`; an Apple M4 Pro Vulkan-on-Metal device uses
+the CPU fallback for those kernels.
 
 This path was verified on the project's Apple M4 Pro Vulkan-on-Metal device
 with `tests/array_loop.jpl`, producing `0`, `2`, `4`, and `6` after device
 readback.
 
 Use `-c -g` to build the CPU executable and its sibling GPU artifact directory
-in one compiler invocation. Eligible rank-1 integer array loops dispatch to
-Vulkan, return a GPU-backed host-visible JPL array, and retain CPU fallback
-for an unavailable GPU or unsupported input. The same path supports rank-1
-`float` loops only on devices reporting `shaderFloat64`; the M4 Pro uses CPU
-fallback for them. A second eligible loop may read one matching GPU-backed
-rank-1 array as a Vulkan input buffer, avoiding an intermediate host copy.
+in one compiler invocation. Eligible kernels dispatch to Vulkan, return a
+GPU-backed host-visible JPL array, and retain CPU fallback for an unavailable
+GPU, missing feature, shader error, or unsupported input. Subsequent eligible
+loops can consume matching GPU-backed arrays without an intermediate host
+copy. This is chaining, not yet single-dispatch fusion.
 
 Set `JPLGPUDEBUG=1` when executing a `-c -g` build to print a dispatch trace.
 This was verified on the Apple M4 Pro: the compiler-generated executable
