@@ -63,6 +63,25 @@ class SpirvGpuTests(unittest.TestCase):
         self.assertEqual(chained["interface"]["input"]["element"], "float")
         self.assertIn("jpl_kernel_1.spv", modules)
 
+    def test_multidimensional_and_two_input_map_are_emitted(self):
+        _, manifest, modules = self.run_gpu_dump(
+            "let a = array [i : 2, j : 3] i * 10 + j\n"
+            "let b = array [i : 2, j : 3] i + j\n"
+            "let c = array [i : 2, j : 3] if a[i, j] > b[i, j] then a[i, j] else b[i, j]\n")
+        kernel = manifest["kernels"][2]
+        self.assertTrue(kernel["eligible"])
+        self.assertEqual([item["name"] for item in kernel["interface"]["inputs"]], ["a", "b"])
+        self.assertIn("jpl_kernel_2.spv", modules)
+
+    def test_pure_jpl_function_is_inlined_for_a_kernel(self):
+        _, manifest, modules = self.run_gpu_dump(
+            "fn twice(x : int) : int {\n"
+            "  return x * 2\n"
+            "}\n"
+            "let values = array [i : 8] twice(i)\n")
+        self.assertTrue(manifest["kernels"][0]["eligible"])
+        self.assertIn("jpl_kernel_0.spv", modules)
+
 
 if __name__ == "__main__":
     unittest.main()

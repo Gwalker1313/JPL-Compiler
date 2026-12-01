@@ -61,6 +61,10 @@ entry:
                            'declare ptr @jpl_gpu_dispatch_i64_unary_file(ptr, i32, ptr, i64)',
                            'declare ptr @jpl_gpu_dispatch_f64_file(ptr, i32)',
                            'declare ptr @jpl_gpu_dispatch_f64_unary_file(ptr, i32, ptr, i64)',
+                           'declare ptr @jpl_gpu_dispatch_i64_multi_file(ptr, i32, ptr, ptr, i32)',
+                           'declare ptr @jpl_gpu_dispatch_f64_multi_file(ptr, i32, ptr, ptr, i32)',
+                           'declare void @jpl_gpu_retain(ptr)',
+                           'declare void @jpl_gpu_release(ptr)',
                            'declare void @jpl_gpu_shutdown()']
                           if self.gpu_enabled else [])
         pre=[f'target triple = "{self.target_triple}"',*structs,'declare void @fail_assertion(ptr)','declare ptr @jpl_alloc(i64)','declare void @jpl_retain(ptr)','declare void @jpl_release(ptr)',*gpu_declarations,'declare void @show(ptr, ptr)','declare void @print(ptr)','declare double @get_time()','declare void @print_time(double)','declare void @read_image(ptr sret({i64, i64, ptr}) align 8, ptr)','declare void @write_image({i64, i64, ptr}, ptr)',*(f'declare double @{name}(double)' for name in math),'declare double @pow(double, double)','declare double @atan2(double, double)','declare i64 @to_int(double)','declare double @to_float(i64)','']
@@ -120,13 +124,21 @@ class _Function:
         self.emit(f'{data} = extractvalue {typ} {value}, {rank}')
         return data
     def release_owned_arrays(self, except_name=None):
-        for name,data in self.owned_arrays:
-            if name != except_name: self.emit(f'call void @jpl_release(ptr {data})')
+        for name,data,gpu in self.owned_arrays:
+            if name != except_name:
+                # A dispatch can decline after code generation (unsupported
+                # device, feature, or a non-resident input), in which case the
+                # exact same descriptor contains a CPU arena allocation.  Both
+                # release routines deliberately ignore foreign pointers.
+                self.emit(f'call void @jpl_release(ptr {data})')
+                if self.b.gpu_enabled: self.emit(f'call void @jpl_gpu_release(ptr {data})')
         self.owned_arrays=[]
-    def bind_owned_array(self, name, typ, value, borrowed):
+    def bind_owned_array(self, name, typ, value, borrowed, gpu=False):
         data=self.array_data(typ, value)
-        if borrowed: self.emit(f'call void @jpl_retain(ptr {data})')
-        self.owned_arrays.append((name, data))
+        if borrowed:
+            self.emit(f'call void @jpl_retain(ptr {data})')
+            if self.b.gpu_enabled: self.emit(f'call void @jpl_gpu_retain(ptr {data})')
+        self.owned_arrays.append((name, data, gpu))
     def borrowed_array_expr(self, x):
         return isinstance(x, (VarExpr, DotExpr, ArrayIndexExpr))
     def fail_guard(self,cond,message):
@@ -192,10 +204,13 @@ class _Function:
             element_type=self.b.typ(x.body.type); bytes=self.allocation_bytes(count, element_type)
             gpu = self.b.gpu_enabled and hasattr(x, 'gpu_kernel_id') and len(x.bindings) == 1 and element_type in ('i64', 'double')
             if gpu:
-                path,path_length=self.b.kernel_path(x.gpu_kernel_id); path_ptr=self.strptr_placeholder(path, path_length); count32=self.tmp(); self.emit(f'{count32} = trunc i64 {count} to i32'); gpu_data=self.tmp(); input_name=getattr(x, 'gpu_input_name', None)
+                path,path_length=self.b.kernel_path(x.gpu_kernel_id); path_ptr=self.strptr_placeholder(path, path_length); count32=self.tmp(); self.emit(f'{count32} = trunc i64 {count} to i32'); gpu_data=self.tmp(); input_names=getattr(x, 'gpu_input_names', [])
                 dispatcher = 'i64' if element_type == 'i64' else 'f64'
-                if input_name:
-                    input_type,input_value=self.val[input_name]; input_count=self.tmp(); self.emit(f'{input_count} = extractvalue {input_type} {input_value}, 0'); input_data=self.tmp(); self.emit(f'{input_data} = extractvalue {input_type} {input_value}, 1'); self.emit(f'{gpu_data} = call ptr @jpl_gpu_dispatch_{dispatcher}_unary_file(ptr {path_ptr}, i32 {count32}, ptr {input_data}, i64 {input_count})')
+                if input_names:
+                    inputs=self.tmp(); counts=self.tmp(); input_array_type=f'[{len(input_names)} x ptr]'; count_array_type=f'[{len(input_names)} x i64]'; self.emit(f'{inputs} = alloca {input_array_type}'); self.emit(f'{counts} = alloca {count_array_type}')
+                    for input_index,input_name in enumerate(input_names):
+                        input_type,input_value=self.val[input_name]; input_count=self.tmp(); self.emit(f'{input_count} = extractvalue {input_type} {input_value}, 0'); input_data=self.tmp(); self.emit(f'{input_data} = extractvalue {input_type} {input_value}, {input_type.count("i64")}'); input_slot=self.tmp(); count_slot=self.tmp(); self.emit(f'{input_slot} = getelementptr {input_array_type}, ptr {inputs}, i64 0, i64 {input_index}'); self.emit(f'store ptr {input_data}, ptr {input_slot}'); self.emit(f'{count_slot} = getelementptr {count_array_type}, ptr {counts}, i64 0, i64 {input_index}'); self.emit(f'store i64 {input_count}, ptr {count_slot}')
+                    self.emit(f'{gpu_data} = call ptr @jpl_gpu_dispatch_{dispatcher}_multi_file(ptr {path_ptr}, i32 {count32}, ptr {inputs}, ptr {counts}, i32 {len(input_names)})')
                 else: self.emit(f'{gpu_data} = call ptr @jpl_gpu_dispatch_{dispatcher}_file(ptr {path_ptr}, i32 {count32})')
                 launch_ok=self.tmp(); self.emit(f'{launch_ok} = icmp ne ptr {gpu_data}, null'); cpu_start,gpu_done,join=self.block('gpucpu'),self.block('gpudone'),self.block('gpujoin'); self.emit(f'br i1 {launch_ok}, label %{gpu_done}, label %{cpu_start}'); self.lines.append(cpu_start+':'); data=self.tmp(); self.emit(f'{data} = call ptr @jpl_alloc(i64 {bytes})'); start=cpu_start
             else: data=self.tmp(); self.emit(f'{data} = call ptr @jpl_alloc(i64 {bytes})'); start=next((line[:-1] for line in reversed(self.lines) if line.endswith(':')), 'entry')
@@ -267,9 +282,8 @@ class _Function:
             if isinstance(x.expr.type, ArrayType):
                 gpu_result = (self.b.gpu_enabled and isinstance(x.expr, ArrayLoopExpr)
                               and hasattr(x.expr, 'gpu_kernel_id'))
-                if not gpu_result:
-                    self.bind_owned_array(x.lvalue.name, value[0], value[1],
-                                          self.borrowed_array_expr(x.expr))
+                self.bind_owned_array(x.lvalue.name, value[0], value[1],
+                                      self.borrowed_array_expr(x.expr), gpu_result)
             if isinstance(x.lvalue, ArrayLValue):
                 for index,name in enumerate(x.lvalue.dims):
                     dimension=self.tmp(); self.emit(f'{dimension} = extractvalue {value[0]} {value[1]}, {index}'); self.val[name]=('i64',dimension)
@@ -287,7 +301,7 @@ class _Function:
             elif isinstance(x.expr.type, ArrayType):
                 data=self.array_data(t, v)
                 returned_name=x.expr.name if isinstance(x.expr, VarExpr) else None
-                owns_binding=any(name == returned_name for name,_ in self.owned_arrays)
+                owns_binding=any(name == returned_name for name,_,_ in self.owned_arrays)
                 if not owns_binding: self.emit(f'call void @jpl_retain(ptr {data})')
                 self.release_owned_arrays(except_name=returned_name if owns_binding else None)
                 self.emit(f'ret {t} {v}')

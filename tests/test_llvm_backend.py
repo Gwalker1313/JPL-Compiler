@@ -50,6 +50,19 @@ class LLVMBackendTests(unittest.TestCase):
             ir = source.with_suffix(".ll").read_text(encoding="utf-8")
             self.assertIn("@jpl_gpu_dispatch_i64_unary_file", ir)
 
+    def test_gpu_multidimensional_multi_input_map_uses_general_dispatch_abi(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "map2d.jpl"
+            source.write_text(
+                "let a = array [i : 2, j : 3] i * 10 + j\n"
+                "let b = array [i : 2, j : 3] i + j\n"
+                "let c = array [i : 2, j : 3] if a[i, j] > b[i, j] then a[i, j] else b[i, j]\n"
+                "show c\n", encoding="utf-8")
+            subprocess.run([sys.executable, str(ROOT / "src" / "compiler.py"),
+                            "-c", "-g", "-k", str(source)], cwd=ROOT, check=True)
+            ir = source.with_suffix(".ll").read_text(encoding="utf-8")
+            self.assertIn("@jpl_gpu_dispatch_i64_multi_file", ir)
+
     def test_float_loop_has_gpu_dispatch_with_cpu_fallback_abi(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "float.jpl"

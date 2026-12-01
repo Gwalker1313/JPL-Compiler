@@ -34,6 +34,7 @@ typedef struct {
   VkBuffer buffer;
   VkDeviceMemory memory;
   void *mapped;
+  size_t references;
 } resident_array;
 
 static resident_array *resident_arrays;
@@ -149,9 +150,26 @@ static int retain_resident_array(VkBuffer buffer, VkDeviceMemory memory, void *m
   if (!grown) return 0;
   resident_arrays = grown;
   resident_arrays[resident_array_count++] = (resident_array) {
-    .buffer = buffer, .memory = memory, .mapped = mapped,
+    .buffer = buffer, .memory = memory, .mapped = mapped, .references = 1,
   };
   return 1;
+}
+
+void jpl_gpu_retain(const void *mapped) {
+  for (size_t i = 0; i < resident_array_count; i++)
+    if (resident_arrays[i].mapped == mapped) { resident_arrays[i].references++; return; }
+}
+
+void jpl_gpu_release(const void *mapped) {
+  for (size_t i = 0; i < resident_array_count; i++) {
+    if (resident_arrays[i].mapped != mapped) continue;
+    if (--resident_arrays[i].references) return;
+    vkUnmapMemory(device, resident_arrays[i].memory);
+    vkDestroyBuffer(device, resident_arrays[i].buffer, 0);
+    vkFreeMemory(device, resident_arrays[i].memory, 0);
+    resident_arrays[i] = resident_arrays[--resident_array_count];
+    return;
+  }
 }
 
 static VkBuffer resident_buffer_for(const void *mapped) {
@@ -191,15 +209,15 @@ static cached_kernel *get_cached_kernel(const char *path, int input_count, int *
     free(code); destroy_cached_kernel(&candidate); return 0;
   }
   free(code);
-  VkDescriptorSetLayoutBinding bindings[2] = {
-    {.binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-     .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT},
-    {.binding = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-     .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT},
-  };
+  if (input_count < 0 || input_count > 16) goto fail;
+  VkDescriptorSetLayoutBinding bindings[17] = {0};
+  for (int i = 0; i <= input_count; i++) bindings[i] =
+    (VkDescriptorSetLayoutBinding) {.binding = (uint32_t)i,
+      .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1,
+      .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
   VkDescriptorSetLayoutCreateInfo layout_info = {
     .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    .bindingCount = (uint32_t) (input_count ? 2 : 1), .pBindings = bindings,
+    .bindingCount = (uint32_t) input_count + 1, .pBindings = bindings,
   };
   VkPushConstantRange range = {
     .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .size = sizeof(uint32_t),
@@ -256,19 +274,22 @@ static int launch_i64_uncached(const char *path, uint32_t count, int64_t *out) {
 fail_pipeline: vkDestroyPipeline(device,pipeline,0); fail_pipeline_layout: vkDestroyPipelineLayout(device,pipeline_layout,0); fail_layout: vkDestroyDescriptorSetLayout(device,layout,0); fail_memory: vkFreeMemory(device,memory,0); fail_buffer: vkDestroyBuffer(device,buffer,0); fail_shader: vkDestroyShaderModule(device,shader,0); return 0;
 }
 
-static void *dispatch_file(const char *path, uint32_t count, const void *input,
-                           uint64_t input_count, int requires_float64) {
+static void *dispatch_file(const char *path, uint32_t count,
+                           const void *const *inputs, const uint64_t *input_counts,
+                           uint32_t input_count, int requires_float64) {
   if (!count || !jpl_gpu_supports(0, requires_float64)) return 0;
-  VkBuffer input_buffer = 0;
-  if (input) {
-    if (input_count < count || !(input_buffer = resident_buffer_for(input))) return 0;
+  if (input_count > 16) return 0;
+  VkBuffer input_buffers[16] = {0};
+  for (uint32_t i = 0; i < input_count; i++) {
+    if (!inputs || !input_counts || input_counts[i] < count ||
+        !(input_buffers[i] = resident_buffer_for(inputs[i]))) return 0;
   }
   int cache_hit = 0;
-  cached_kernel *kernel = get_cached_kernel(path, input != 0, &cache_hit);
+  cached_kernel *kernel = get_cached_kernel(path, (int)input_count, &cache_hit);
   if (!kernel) return 0;
   if (getenv("JPLGPUDEBUG")) {
     fprintf(stderr, "[gpu] dispatching %u int64 elements: %s (%s pipeline, %sGPU-backed output)\n",
-            count, path, cache_hit ? "cached" : "new", input ? "GPU input, " : "");
+            count, path, cache_hit ? "cached" : "new", input_count ? "GPU input, " : "");
   }
 
   VkBuffer buffer = 0;
@@ -296,7 +317,7 @@ static void *dispatch_file(const char *path, uint32_t count, const void *input,
       !okay(vkBindBufferMemory(device, buffer, memory, 0))) goto fail;
 
   VkDescriptorPoolSize pool_size = {
-    .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = input ? 2 : 1,
+    .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = input_count + 1,
   };
   VkDescriptorPoolCreateInfo pool_info = {
     .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -310,21 +331,17 @@ static void *dispatch_file(const char *path, uint32_t count, const void *input,
   };
   VkDescriptorSet set;
   if (!okay(vkAllocateDescriptorSets(device, &set_info, &set))) goto fail;
-  VkDescriptorBufferInfo buffer_descriptors[2] = {
-    {.buffer = buffer, .range = VK_WHOLE_SIZE},
-    {.buffer = input_buffer, .range = VK_WHOLE_SIZE},
-  };
-  VkWriteDescriptorSet writes[2] = {
-    {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-     .dstSet = set, .dstBinding = 0, .descriptorCount = 1,
-     .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-     .pBufferInfo = &buffer_descriptors[0]},
-    {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-     .dstSet = set, .dstBinding = 1, .descriptorCount = 1,
-     .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-     .pBufferInfo = &buffer_descriptors[1]},
-  };
-  vkUpdateDescriptorSets(device, input ? 2 : 1, writes, 0, 0);
+  VkDescriptorBufferInfo buffer_descriptors[17] = {0};
+  VkWriteDescriptorSet writes[17] = {0};
+  buffer_descriptors[0] = (VkDescriptorBufferInfo) {.buffer = buffer, .range = VK_WHOLE_SIZE};
+  for (uint32_t i = 0; i < input_count; i++)
+    buffer_descriptors[i + 1] = (VkDescriptorBufferInfo) {.buffer = input_buffers[i], .range = VK_WHOLE_SIZE};
+  for (uint32_t i = 0; i <= input_count; i++) writes[i] =
+    (VkWriteDescriptorSet) {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      .dstSet = set, .dstBinding = i, .descriptorCount = 1,
+      .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      .pBufferInfo = &buffer_descriptors[i]};
+  vkUpdateDescriptorSets(device, input_count + 1, writes, 0, 0);
 
   if (!command_pool) {
     VkCommandPoolCreateInfo command_pool_info = {
@@ -375,21 +392,37 @@ fail:
 }
 
 int64_t *jpl_gpu_dispatch_i64_file(const char *path, uint32_t count) {
-  return dispatch_file(path, count, 0, 0, 0);
+  return dispatch_file(path, count, 0, 0, 0, 0);
 }
 
 int64_t *jpl_gpu_dispatch_i64_unary_file(const char *path, uint32_t count,
                                          const int64_t *input, uint64_t input_count) {
-  return dispatch_file(path, count, input, input_count, 0);
+  const void *inputs[] = {input}; uint64_t counts[] = {input_count};
+  return dispatch_file(path, count, inputs, counts, 1, 0);
 }
 
 double *jpl_gpu_dispatch_f64_file(const char *path, uint32_t count) {
-  return dispatch_file(path, count, 0, 0, 1);
+  return dispatch_file(path, count, 0, 0, 0, 1);
 }
 
 double *jpl_gpu_dispatch_f64_unary_file(const char *path, uint32_t count,
                                         const double *input, uint64_t input_count) {
-  return dispatch_file(path, count, input, input_count, 1);
+  const void *inputs[] = {input}; uint64_t counts[] = {input_count};
+  return dispatch_file(path, count, inputs, counts, 1, 1);
+}
+
+int64_t *jpl_gpu_dispatch_i64_multi_file(const char *path, uint32_t count,
+                                         const void *const *inputs,
+                                         const uint64_t *input_counts,
+                                         uint32_t input_count) {
+  return dispatch_file(path, count, inputs, input_counts, input_count, 0);
+}
+
+double *jpl_gpu_dispatch_f64_multi_file(const char *path, uint32_t count,
+                                        const void *const *inputs,
+                                        const uint64_t *input_counts,
+                                        uint32_t input_count) {
+  return dispatch_file(path, count, inputs, input_counts, input_count, 1);
 }
 
 int jpl_gpu_launch_i64_file(const char *path, uint32_t count, int64_t *out) {

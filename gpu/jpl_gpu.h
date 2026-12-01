@@ -21,6 +21,10 @@ void jpl_gpu_shutdown(void);
 /* Reports the features selected by the real Vulkan dispatcher. */
 int jpl_gpu_has_int64(void);
 int jpl_gpu_has_float64(void);
+/* GPU-backed array storage has explicit ownership.  These are no-ops for
+ * ordinary CPU allocations, which continue to be managed by the runtime. */
+void jpl_gpu_retain(const void *mapped);
+void jpl_gpu_release(const void *mapped);
 /* Returns a host-visible, GPU-backed JPL array buffer, or NULL for fallback. */
 int64_t *jpl_gpu_dispatch_i64_file(const char *spv_path, uint32_t element_count);
 int64_t *jpl_gpu_dispatch_i64_unary_file(const char *spv_path, uint32_t element_count,
@@ -28,6 +32,17 @@ int64_t *jpl_gpu_dispatch_i64_unary_file(const char *spv_path, uint32_t element_
 double *jpl_gpu_dispatch_f64_file(const char *spv_path, uint32_t element_count);
 double *jpl_gpu_dispatch_f64_unary_file(const char *spv_path, uint32_t element_count,
                                         const double *input, uint64_t input_count);
+/* General map dispatcher. `inputs` and `input_counts` contain input_count
+ * resident JPL buffers.  NULL means that dispatch is unavailable, in which
+ * case generated LLVM executes its authoritative CPU fallback. */
+int64_t *jpl_gpu_dispatch_i64_multi_file(const char *spv_path, uint32_t element_count,
+                                         const void *const *inputs,
+                                         const uint64_t *input_counts,
+                                         uint32_t input_count);
+double *jpl_gpu_dispatch_f64_multi_file(const char *spv_path, uint32_t element_count,
+                                        const void *const *inputs,
+                                        const uint64_t *input_counts,
+                                        uint32_t input_count);
 int jpl_gpu_launch_i64_file(const char *spv_path, uint32_t element_count,
                             int64_t *output);
 
