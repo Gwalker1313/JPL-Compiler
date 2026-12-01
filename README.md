@@ -28,14 +28,23 @@ Install the macOS Vulkan SDK separately from LunarG when GPU offload is wanted.
 The project has been successful with Vulkan-on-Metal on Apple Silicon for a
 currently supported integer GPU subset.
 
-On Ubuntu/Debian Linux or WSL, install the equivalent packages, for example:
+On Ubuntu/Debian Linux or WSL, install the CPU prerequisites with:
 
 ```sh
 sudo apt install python3 cmake make clang llvm libpng-dev
 ```
 
-Install the Vulkan SDK and a functioning Vulkan driver separately for GPU
-offload. CPU compilation does not require Vulkan.
+For Vulkan GPU offload, also install the development package and diagnostic
+tool, then verify that `vulkaninfo --summary` lists a hardware GPU rather than
+only `llvmpipe`:
+
+```sh
+sudo apt install libvulkan-dev vulkan-tools
+vulkaninfo --summary
+```
+
+CPU compilation does not require Vulkan. `make setup` reports whether it built
+the real Vulkan dispatcher or the CPU-fallback stub.
 
 The runtime is an upstream Git submodule. This repository tracks its exact
 revision plus a small portability patch (CMake integration, Windows timing,

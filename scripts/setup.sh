@@ -48,4 +48,11 @@ if [ "$(uname -s)" = Darwin ]; then
   make -C runtime
 fi
 python3 -m py_compile src/compiler.py src/llvm_backend.py src/spirv_gpu.py
+gpu_runtime=$(sed -n 's/^JPL_GPU_RUNTIME_KIND:INTERNAL=//p' build/CMakeCache.txt)
+if [ "$gpu_runtime" = vulkan ]; then
+  printf '%s\n' 'GPU setup: Vulkan dispatcher built. Run vulkaninfo --summary to verify a hardware device.'
+else
+  printf '%s\n' 'GPU setup: CPU fallback stub built (no Vulkan development package detected).'
+  printf '%s\n' 'For Ubuntu/WSL GPU builds: sudo apt install libvulkan-dev vulkan-tools'
+fi
 printf '%s\n' 'Setup complete. Use: python3 src/compiler.py -c program.jpl'

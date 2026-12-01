@@ -57,4 +57,10 @@ if (-not $referenceRuntimePresent) {
 cmake -S . -B build -DJPL_BUILD_GPU=ON
 cmake --build build --config Release
 python -m py_compile src/compiler.py src/llvm_backend.py src/spirv_gpu.py
+$gpuRuntime = (Select-String -Path (Join-Path $repoRoot 'build\CMakeCache.txt') -SimpleMatch 'JPL_GPU_RUNTIME_KIND:INTERNAL=' | Select-Object -First 1).Line.Split('=')[-1]
+if ($gpuRuntime -eq 'vulkan') {
+  Write-Host 'GPU setup: Vulkan dispatcher built. Run vulkaninfo --summary to verify a hardware device.'
+} else {
+  Write-Host 'GPU setup: CPU fallback stub built (no Vulkan development package detected).'
+}
 Write-Host 'Setup complete. Use: python src/compiler.py -c program.jpl'

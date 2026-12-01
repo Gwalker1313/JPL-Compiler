@@ -62,11 +62,18 @@ jpl_gpu_status jpl_gpu_init(void) {
   if (!okay(vkEnumeratePhysicalDevices(instance, &count, 0)) || !count) goto unavailable;
   devices = malloc(sizeof(*devices) * count);
   if (!devices || !okay(vkEnumeratePhysicalDevices(instance, &count, devices))) goto unavailable;
-  for (uint32_t d = 0; d < count && !physical_device; d++) {
+  int selected_score = 0;
+  for (uint32_t d = 0; d < count; d++) {
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(devices[d], &properties);
+    int score = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 :
+                properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 :
+                properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU ? 1 : 0;
+    if (score <= selected_score) continue;
     uint32_t families = 0; vkGetPhysicalDeviceQueueFamilyProperties(devices[d], &families, 0);
     VkQueueFamilyProperties props[families]; vkGetPhysicalDeviceQueueFamilyProperties(devices[d], &families, props);
     for (uint32_t f = 0; f < families; f++) if (props[f].queueFlags & VK_QUEUE_COMPUTE_BIT) {
-      physical_device = devices[d]; queue_family = f; break;
+      physical_device = devices[d]; queue_family = f; selected_score = score; break;
     }
   }
   if (!physical_device) goto unavailable;
