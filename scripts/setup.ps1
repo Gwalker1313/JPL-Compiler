@@ -46,6 +46,14 @@ if (-not $arenaRuntimePresent) {
   & git -C runtime apply $runtimeArenaPatch
   if ($LASTEXITCODE -ne 0) { throw 'Failed to apply runtime arena-cleanup patch' }
 }
+$runtimeReferencePatch = Join-Path $repoRoot 'patches\runtime-reference-count.patch'
+$referenceRuntimePresent = Select-String -Path (Join-Path $repoRoot 'runtime\runtime.c') -SimpleMatch 'void jpl_retain(void *mem)' -Quiet
+if (-not $referenceRuntimePresent) {
+  & git -C runtime apply --check $runtimeReferencePatch
+  if ($LASTEXITCODE -ne 0) { throw 'Runtime reference-count patch no longer applies' }
+  & git -C runtime apply $runtimeReferencePatch
+  if ($LASTEXITCODE -ne 0) { throw 'Failed to apply runtime reference-count patch' }
+}
 cmake -S . -B build -DJPL_BUILD_GPU=ON
 cmake --build build --config Release
 python -m py_compile src/compiler.py src/llvm_backend.py src/spirv_gpu.py

@@ -1,0 +1,81 @@
+diff --git a/runtime.c b/runtime.c
+--- a/runtime.c
++++ b/runtime.c
+@@ -26,5 +26,10 @@ static void **jpl_arena;
+ static size_t jpl_arena_count;
+ static size_t jpl_arena_capacity;
+ static int jpl_arena_cleanup_registered;
++
++typedef struct {
++  uint64_t references;
++  size_t arena_index;
++} jpl_allocation;
+ 
+ static void jpl_arena_cleanup(void) {
+@@ -37,7 +42,7 @@ static void jpl_arena_cleanup(void) {
+   jpl_arena_capacity = 0;
+ }
+ 
+-static void jpl_arena_register(void *allocation) {
++static size_t jpl_arena_register(void *allocation) {
+   if (!jpl_arena_cleanup_registered) {
+     if (atexit(jpl_arena_cleanup) != 0)
+       fail("jpl_alloc", "Could not register allocation cleanup");
+@@ -53,5 +58,6 @@ static void jpl_arena_register(void *allocation) {
+     jpl_arena = grown;
+     jpl_arena_capacity = capacity;
+   }
+-  jpl_arena[jpl_arena_count++] = allocation;
++  jpl_arena[jpl_arena_count] = allocation;
++  return jpl_arena_count++;
+ }
+@@ -73,12 +79,36 @@ void *jpl_alloc(int64_t size) {
+   if (size <= 0) {
+     fail("jpl_alloc", "Could not allocate 0 or negative amount of memory");
+   } else {
+-    void *mem = malloc(size);
+-    if (!mem) fail("jpl_alloc", "Could not allocate array memory");
+-    jpl_arena_register(mem);
++    jpl_allocation *allocation = malloc(sizeof(*allocation) + (size_t) size);
++    if (!allocation) fail("jpl_alloc", "Could not allocate array memory");
++    allocation->references = 1;
++    allocation->arena_index = jpl_arena_register(allocation);
++    void *mem = allocation + 1;
+     memset(mem, 0, size);
+     return mem;
+   }
+ }
++
++static jpl_allocation *allocation_header(void *mem) {
++  return ((jpl_allocation *) mem) - 1;
++}
++
++void jpl_retain(void *mem) {
++  if (!mem) return;
++  jpl_allocation *allocation = allocation_header(mem);
++  if (allocation->references == UINT64_MAX)
++    fail("jpl_retain", "Array reference count overflow");
++  allocation->references++;
++}
++
++void jpl_release(void *mem) {
++  if (!mem) return;
++  jpl_allocation *allocation = allocation_header(mem);
++  if (!allocation->references)
++    fail("jpl_release", "Array released more than once");
++  if (--allocation->references) return;
++  jpl_arena[allocation->arena_index] = 0;
++  free(allocation);
++}
+ 
+ void *_jpl_alloc(int64_t size) {
+diff --git a/runtime.h b/runtime.h
+--- a/runtime.h
++++ b/runtime.h
+@@ -22,4 +22,6 @@ int main(int, char**);
+ 
+ void fail_assertion(char*);
+ void *jpl_alloc(int64_t);
++void jpl_retain(void *);
++void jpl_release(void *);
+ double get_time(void);

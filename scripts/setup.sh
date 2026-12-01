@@ -30,6 +30,10 @@ if ! grep -Fq 'static void jpl_arena_cleanup(void)' runtime/runtime.c; then
   git -C runtime apply --check "$repo_root/patches/runtime-arena-cleanup.patch"
   git -C runtime apply "$repo_root/patches/runtime-arena-cleanup.patch"
 fi
+if ! grep -Fq 'void jpl_retain(void *mem)' runtime/runtime.c; then
+  git -C runtime apply --check "$repo_root/patches/runtime-reference-count.patch"
+  git -C runtime apply "$repo_root/patches/runtime-reference-count.patch"
+fi
 
 cmake_args='-DJPL_BUILD_GPU=ON'
 if [ "$(uname -s)" = Darwin ]; then
