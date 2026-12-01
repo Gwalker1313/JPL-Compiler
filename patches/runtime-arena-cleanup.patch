@@ -1,0 +1,63 @@
+diff --git a/runtime.c b/runtime.c
+--- a/runtime.c
++++ b/runtime.c
+@@ -17,4 +17,39 @@
+ 
+ char *full_type_string = 0;
++noreturn void fail(char *who, char *msg);
++
++/* JPL values are immutable and can outlive the expression that created them.
++   Track their allocations for process-lifetime ownership, then release every
++   one at program shutdown (including exit() paths through fail()). */
++static void **jpl_arena;
++static size_t jpl_arena_count;
++static size_t jpl_arena_capacity;
++static int jpl_arena_cleanup_registered;
++
++static void jpl_arena_cleanup(void) {
++  for (size_t i = 0; i < jpl_arena_count; i++) free(jpl_arena[i]);
++  free(jpl_arena);
++  jpl_arena = 0;
++  jpl_arena_count = 0;
++  jpl_arena_capacity = 0;
++}
++
++static void jpl_arena_register(void *allocation) {
++  if (!jpl_arena_cleanup_registered) {
++    if (atexit(jpl_arena_cleanup) != 0)
++      fail("jpl_alloc", "Could not register allocation cleanup");
++    jpl_arena_cleanup_registered = 1;
++  }
++  if (jpl_arena_count == jpl_arena_capacity) {
++    size_t capacity = jpl_arena_capacity ? jpl_arena_capacity * 2 : 64;
++    if (capacity > SIZE_MAX / sizeof(*jpl_arena))
++      fail("jpl_alloc", "Too many allocations");
++    void **grown = realloc(jpl_arena, capacity * sizeof(*jpl_arena));
++    if (!grown) fail("jpl_alloc", "Could not track array allocation");
++    jpl_arena = grown;
++    jpl_arena_capacity = capacity;
++  }
++  jpl_arena[jpl_arena_count++] = allocation;
++}
+ 
+ noreturn void fail(char *who, char *msg) {
+@@ -34,9 +70,10 @@ void *jpl_alloc(int64_t size) {
+   if (size <= 0) {
+     fail("jpl_alloc", "Could not allocate 0 or negative amount of memory");
+   } else {
+     void *mem = malloc(size);
+-    memset(mem, 0, size);
+     if (!mem) fail("jpl_alloc", "Could not allocate array memory");
++    jpl_arena_register(mem);
++    memset(mem, 0, size);
+     return mem;
+   }
+ }
+@@ -83,6 +120,7 @@ int main(int argc, char **argv) {
+     printf("]})\n");
+   }
+   jpl_main(args);
++  free(argdata);
+   if (getenv("JPLRTDEBUG")) {
+     printf("[debug] jpl_main returned cleanly\n");
+   }

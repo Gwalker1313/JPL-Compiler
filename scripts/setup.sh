@@ -26,6 +26,10 @@ if ! grep -Fq 'size_t align_type(uint8_t t)' runtime/runtime.c; then
   git -C runtime apply --check "$repo_root/patches/runtime-aggregate-show.patch"
   git -C runtime apply "$repo_root/patches/runtime-aggregate-show.patch"
 fi
+if ! grep -Fq 'static void jpl_arena_cleanup(void)' runtime/runtime.c; then
+  git -C runtime apply --check "$repo_root/patches/runtime-arena-cleanup.patch"
+  git -C runtime apply "$repo_root/patches/runtime-arena-cleanup.patch"
+fi
 
 cmake_args='-DJPL_BUILD_GPU=ON'
 if [ "$(uname -s)" = Darwin ]; then

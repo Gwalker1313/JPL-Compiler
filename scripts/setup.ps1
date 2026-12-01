@@ -38,6 +38,14 @@ if (-not $aggregateRuntimePresent) {
   & git -C runtime apply $runtimeAggregatePatch
   if ($LASTEXITCODE -ne 0) { throw 'Failed to apply runtime aggregate-display patch' }
 }
+$runtimeArenaPatch = Join-Path $repoRoot 'patches\runtime-arena-cleanup.patch'
+$arenaRuntimePresent = Select-String -Path (Join-Path $repoRoot 'runtime\runtime.c') -SimpleMatch 'static void jpl_arena_cleanup(void)' -Quiet
+if (-not $arenaRuntimePresent) {
+  & git -C runtime apply --check $runtimeArenaPatch
+  if ($LASTEXITCODE -ne 0) { throw 'Runtime arena-cleanup patch no longer applies' }
+  & git -C runtime apply $runtimeArenaPatch
+  if ($LASTEXITCODE -ne 0) { throw 'Failed to apply runtime arena-cleanup patch' }
+}
 cmake -S . -B build -DJPL_BUILD_GPU=ON
 cmake --build build --config Release
 python -m py_compile src/compiler.py src/llvm_backend.py src/spirv_gpu.py
