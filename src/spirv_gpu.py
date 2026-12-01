@@ -309,10 +309,14 @@ class SpirvEmitter:
         if not descriptor.eligible:
             raise ValueError(descriptor.reason)
         input_names = descriptor.input_names
+        body = getattr(loop, 'gpu_body', loop.body)
+        needs_checked_arithmetic = any(isinstance(node, BinopExpr) and node.op in ('/', '%')
+                                       for node in _walk_expr(body))
         module = _Module()
         # Capabilities and module declarations.
         module.emit(17, 1, section="capability")  # OpCapability Shader
-        module.emit(17, 21, section="capability")  # OpCapability AtomicStorage
+        if needs_checked_arithmetic:
+            module.emit(17, 21, section="capability")  # OpCapability AtomicStorage
         module.emit(17, 11, section="capability")  # Int64 loop indices
         if descriptor.result_type != "int":
             module.emit(17, 10, section="capability")  # Float64 values/rgba
@@ -396,7 +400,7 @@ class SpirvEmitter:
         module.emit(247, label_done, 0, section="function")
         module.emit(250, in_range, label_write, label_done, section="function")
         module.emit(248, label_write, section="function")
-        expression = self._expression(module, getattr(loop, 'gpu_body', loop.body), loop.bindings,
+        expression = self._expression(module, body, loop.bindings,
                                       gid, uint, int64, uint64, float64, input_buffers,
                                       uint_zero, ptr_value, push, ptr_push_uint, error_buffer,
                                       ptr_error_uint, uint_one, int_zero)

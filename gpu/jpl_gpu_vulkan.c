@@ -83,6 +83,12 @@ jpl_gpu_status jpl_gpu_init(void) {
   vkGetPhysicalDeviceFeatures(physical_device, &supported);
   has_int64 = supported.shaderInt64;
   has_float64 = supported.shaderFloat64;
+  if (getenv("JPLGPUDEBUG")) {
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(physical_device, &properties);
+    fprintf(stderr, "[gpu] selected Vulkan device: %s (int64=%d, float64=%d)\n",
+            properties.deviceName, has_int64, has_float64);
+  }
   if (!has_int64) goto unsupported;
   float priority = 1.0f;
   VkDeviceQueueCreateInfo queue_info = { .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
@@ -278,7 +284,13 @@ static void *dispatch_file(const char *path, uint32_t count,
                            const void *const *inputs, const uint64_t *input_counts,
                            uint32_t input_count, const uint64_t *dimensions,
                            uint32_t rank, int requires_float64, size_t element_size) {
-  if (!count || !jpl_gpu_supports(0, requires_float64)) return 0;
+  if (!count) return 0;
+  if (!jpl_gpu_supports(0, requires_float64)) {
+    if (getenv("JPLGPUDEBUG"))
+      fprintf(stderr, "[gpu] CPU fallback: Vulkan device unavailable or missing %s support\n",
+              requires_float64 ? "Float64" : "Int64");
+    return 0;
+  }
   if (input_count > 16 || rank > 4) return 0;
   uint32_t push_constants[5] = {count, 1, 1, 1, 1};
   for (uint32_t i = 0; i < rank; i++) {
@@ -288,11 +300,19 @@ static void *dispatch_file(const char *path, uint32_t count,
   VkBuffer input_buffers[16] = {0};
   for (uint32_t i = 0; i < input_count; i++) {
     if (!inputs || !input_counts || input_counts[i] < count ||
-        !(input_buffers[i] = resident_buffer_for(inputs[i]))) return 0;
+        !(input_buffers[i] = resident_buffer_for(inputs[i]))) {
+      if (getenv("JPLGPUDEBUG"))
+        fprintf(stderr, "[gpu] CPU fallback: input %u is not a compatible GPU-resident buffer\n", i);
+      return 0;
+    }
   }
   int cache_hit = 0;
   cached_kernel *kernel = get_cached_kernel(path, (int)input_count, &cache_hit);
-  if (!kernel) return 0;
+  if (!kernel) {
+    if (getenv("JPLGPUDEBUG"))
+      fprintf(stderr, "[gpu] CPU fallback: could not create pipeline for %s\n", path);
+    return 0;
+  }
   if (getenv("JPLGPUDEBUG")) {
     fprintf(stderr, "[gpu] dispatching %u int64 elements: %s (%s pipeline, %sGPU-backed output)\n",
             count, path, cache_hit ? "cached" : "new", input_count ? "GPU input, " : "");
