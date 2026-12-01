@@ -63,20 +63,24 @@ entry:
                            'declare ptr @jpl_gpu_dispatch_f64_unary_file(ptr, i32, ptr, i64)',
                            'declare void @jpl_gpu_shutdown()']
                           if self.gpu_enabled else [])
-        pre=[f'target triple = "{self.target_triple}"',*structs,'declare void @fail_assertion(ptr)','declare ptr @jpl_alloc(i64)',*gpu_declarations,'declare void @show(ptr, ptr)','declare void @print(ptr)','declare double @get_time()','declare void @print_time(double)','declare void @read_image(ptr sret({i64, i64, ptr}) align 8, ptr)','declare void @write_image({i64, i64, ptr}, ptr)',*(f'declare double @{name}(double)' for name in math),'declare double @pow(double, double)','declare double @atan2(double, double)','declare i64 @to_int(double)','declare double @to_float(i64)','']
+        pre=[f'target triple = "{self.target_triple}"',*structs,'declare void @fail_assertion(ptr)','declare ptr @jpl_alloc(i64)','declare void @jpl_retain(ptr)','declare void @jpl_release(ptr)',*gpu_declarations,'declare void @show(ptr, ptr)','declare void @print(ptr)','declare double @get_time()','declare void @print_time(double)','declare void @read_image(ptr sret({i64, i64, ptr}) align 8, ptr)','declare void @write_image({i64, i64, ptr}, ptr)',*(f'declare double @{name}(double)' for name in math),'declare double @pow(double, double)','declare double @atan2(double, double)','declare i64 @to_int(double)','declare double @to_float(i64)','']
         return '\n'.join(pre+self.globals+['']+self.functions)+'\n'
     def function(self,name,params,result,body,main=False):
         f=_Function(self,name,params,result,main)
         for stmt in body: f.stmt(stmt)
-        if main: f.emit('ret void')
+        if main:
+            f.release_owned_arrays()
+            f.emit('ret void')
         elif not f.returned:
-            if isinstance(result, VoidType): f.emit('ret void')
+            if isinstance(result, VoidType):
+                f.release_owned_arrays()
+                f.emit('ret void')
             else: raise LLVMBackendError(f"function '{name}' has no return")
         self.functions.append(f.render())
 
 class _Function:
     def __init__(self,b,name,params,result,main):
-        self.b=b; self.lines=['entry:']; self.val={}; self.n=0; self.bn=0; self.returned=False
+        self.b=b; self.lines=['entry:']; self.val={}; self.n=0; self.bn=0; self.returned=False; self.owned_arrays=[]
         if main:
             self.head=f'define void @{name}({{i64, ptr}} %args)'; self.emit('%argnum = extractvalue {i64, ptr} %args, 0'); self.val['argnum']=('i64','%argnum'); self.val['args']=('{i64, ptr}','%args')
         else:
@@ -109,6 +113,22 @@ class _Function:
         total = self.tmp()
         self.emit(f'{total} = mul i64 {count}, {stride}')
         return total
+    def array_data(self, typ, value):
+        data=self.tmp()
+        # Array descriptors always store the backing pointer in their last field.
+        rank=typ.count('i64')
+        self.emit(f'{data} = extractvalue {typ} {value}, {rank}')
+        return data
+    def release_owned_arrays(self, except_name=None):
+        for name,data in self.owned_arrays:
+            if name != except_name: self.emit(f'call void @jpl_release(ptr {data})')
+        self.owned_arrays=[]
+    def bind_owned_array(self, name, typ, value, borrowed):
+        data=self.array_data(typ, value)
+        if borrowed: self.emit(f'call void @jpl_retain(ptr {data})')
+        self.owned_arrays.append((name, data))
+    def borrowed_array_expr(self, x):
+        return isinstance(x, (VarExpr, DotExpr, ArrayIndexExpr))
     def fail_guard(self,cond,message):
         ok=self.block('ok'); bad=self.block('fail'); self.emit(f'br i1 {cond}, label %{ok}, label %{bad}'); self.lines.append(bad+':'); self.emit(f'call void @fail_assertion(ptr {self.strptr(message)})'); self.emit('unreachable'); self.lines.append(ok+':'); return ok
     def current_block(self):
@@ -244,6 +264,12 @@ class _Function:
             before=self.tmp(); self.emit(f'{before} = call double @get_time()'); self.stmt(x.command); after=self.tmp(); self.emit(f'{after} = call double @get_time()'); elapsed=self.tmp(); self.emit(f'{elapsed} = fsub double {after}, {before}'); self.emit(f'call void @print_time(double {elapsed})'); return
         if isinstance(x,(LetCmd,LetStmt)):
             value=self.expr(x.expr); self.val[x.lvalue.name]=value
+            if isinstance(x.expr.type, ArrayType):
+                gpu_result = (self.b.gpu_enabled and isinstance(x.expr, ArrayLoopExpr)
+                              and hasattr(x.expr, 'gpu_kernel_id'))
+                if not gpu_result:
+                    self.bind_owned_array(x.lvalue.name, value[0], value[1],
+                                          self.borrowed_array_expr(x.expr))
             if isinstance(x.lvalue, ArrayLValue):
                 for index,name in enumerate(x.lvalue.dims):
                     dimension=self.tmp(); self.emit(f'{dimension} = extractvalue {value[0]} {value[1]}, {index}'); self.val[name]=('i64',dimension)
@@ -256,6 +282,16 @@ class _Function:
             p=self.tmp(); self.emit(f'{p} = alloca {t}'); self.emit(f'store {t} {v}, ptr {p}'); self.emit(f'call void @show(ptr {self.strptr(self.b.showtyp(x.expr.type))}, ptr {p})'); return
         if isinstance(x,PrintCmd): self.emit(f'call void @print(ptr {self.strptr(x.message.strip(chr(34)))})'); return
         if isinstance(x,ReturnStmt):
-            t,v=self.expr(x.expr); self.emit('ret void' if t == 'void' else f'ret {t} {v}'); self.returned=True; return
+            t,v=self.expr(x.expr)
+            if t == 'void': self.release_owned_arrays(); self.emit('ret void')
+            elif isinstance(x.expr.type, ArrayType):
+                data=self.array_data(t, v)
+                returned_name=x.expr.name if isinstance(x.expr, VarExpr) else None
+                owns_binding=any(name == returned_name for name,_ in self.owned_arrays)
+                if not owns_binding: self.emit(f'call void @jpl_retain(ptr {data})')
+                self.release_owned_arrays(except_name=returned_name if owns_binding else None)
+                self.emit(f'ret {t} {v}')
+            else: self.release_owned_arrays(); self.emit(f'ret {t} {v}')
+            self.returned=True; return
         raise LLVMBackendError(f'unsupported CPU command: {type(x).__name__}')
     def render(self): return '\n'.join([self.head+' {']+self.lines+['}'])
