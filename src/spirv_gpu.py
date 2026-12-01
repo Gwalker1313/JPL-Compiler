@@ -93,7 +93,9 @@ class KernelDescriptor:
         if self.eligible:
             value["interface"] = {
                 "output": {"set": 0, "binding": 0, "element": self.result_type},
-                "push_constants": [{"name": "element_count", "type": "uint32"}],
+                "push_constants": ([{"name": "element_count", "type": "uint32"}] +
+                                   [{"name": f"dimension_{index}", "type": "uint32"}
+                                    for index, _ in enumerate(self.bindings)]),
             }
             if self.input_names:
                 value["interface"]["inputs"] = [{
@@ -172,10 +174,6 @@ class KernelAnalyzer:
         # runtime value (for example `array [i : N]` in a function).  Higher
         # ranks must currently be constants because the shader has to unflatten
         # the ID itself.
-        if len(loop.bindings) > 1 and any(not isinstance(binding.bound, IntExpr) or
-                                          binding.bound.value <= 0
-                                          for binding in loop.bindings):
-            return "multidimensional GPU loop bounds must currently be positive integer constants", None
         variables = {binding.name for binding in loop.bindings}
         input_names = []
         for node in _walk_expr(body):
@@ -337,7 +335,7 @@ class SpirvEmitter:
         module.emit(23, v3uint, uint, 3)
         module.emit(29, runtime_array, value_type)  # OpTypeRuntimeArray
         module.emit(30, output_struct, runtime_array)
-        module.emit(30, push_struct, uint)
+        module.emit(30, push_struct, uint, uint, uint, uint, uint)
         # SPIR-V 1.0 represents Vulkan storage buffers as Uniform pointers
         # decorated BufferBlock. StorageBuffer needs a newer SPIR-V version.
         module.emit(32, ptr_output, 2, output_struct)
@@ -356,7 +354,8 @@ class SpirvEmitter:
             module.emit(71, input_buffer, 34, 0, section="annotation")
             module.emit(71, input_buffer, 33, binding, section="annotation")
         module.emit(71, push_struct, 2, section="annotation")
-        module.emit(72, push_struct, 0, 35, 0, section="annotation")
+        for member in range(5):
+            module.emit(72, push_struct, member, 35, member * 4, section="annotation")
         module.emit(71, global_id, 11, 28, section="annotation")  # GlobalInvocationId
         # Constants and global variables.
         module.emit(43, uint, uint_zero, 0); module.emit(43, uint, uint_0_member, 0)
@@ -382,7 +381,7 @@ class SpirvEmitter:
         module.emit(248, label_write, section="function")
         expression = self._expression(module, getattr(loop, 'gpu_body', loop.body), loop.bindings,
                                       gid, uint, int64, uint64, float64, input_buffers,
-                                      uint_zero, ptr_value)
+                                      uint_zero, ptr_value, push, ptr_push_uint)
         value_ptr = module.id()
         module.emit(65, ptr_value, value_ptr, output, uint_zero, gid, section="function")
         module.emit(62, value_ptr, expression, section="function")
@@ -392,23 +391,30 @@ class SpirvEmitter:
         return module.binary()
 
     def _expression(self, module, expr, bindings, gid, uint, int64, uint64, float64,
-                    input_buffers, uint_zero, ptr_value):
+                    input_buffers, uint_zero, ptr_value, push, ptr_push_uint):
         if isinstance(expr, VarExpr):
             position = next((i for i, binding in enumerate(bindings)
                              if binding.name == expr.name), None)
             if position is None:
                 raise ValueError("unexpected capture in emitter")
             coordinate = gid
-            # The flattened invocation ID is row-major.  Constant bounds were
-            # required by the analyzer, so no additional host ABI is needed.
+            # The flattened invocation ID is row-major. The host supplies up
+            # to four runtime dimensions in push-constant members 1..4.
+            def bound_value(binding, binding_position):
+                if isinstance(binding.bound, IntExpr):
+                    constant = module.id(); module.emit(43, uint, constant, binding.bound.value)
+                    return constant
+                member = module.id(); module.emit(43, uint, member, binding_position + 1)
+                pointer = module.id(); module.emit(65, ptr_push_uint, pointer, push, member, section="function")
+                value = module.id(); module.emit(61, uint, value, pointer, section="function")
+                return value
             for bound in bindings[position + 1:]:
-                divisor = module.id(); module.emit(43, uint, divisor, bound.bound.value)
+                divisor = bound_value(bound, bindings.index(bound))
                 quotient = module.id(); module.emit(134, uint, quotient, coordinate, divisor, section="function")
                 coordinate = quotient
-            if position + 1 < len(bindings):
-                modulus = module.id(); module.emit(43, uint, modulus, bindings[position].bound.value)
-                reduced = module.id(); module.emit(137, uint, reduced, coordinate, modulus, section="function")
-                coordinate = reduced
+            modulus = bound_value(bindings[position], position)
+            reduced = module.id(); module.emit(137, uint, reduced, coordinate, modulus, section="function")
+            coordinate = reduced
             widened = module.id(); module.emit(113, uint64, widened, coordinate, section="function")
             result = module.id(); module.emit(124, int64, result, widened, section="function")
             return result
@@ -425,7 +431,7 @@ class SpirvEmitter:
             # and is known non-negative, so the unsigned conversion is exactly
             # the JPL int-to-float conversion for this emitted subset.
             index = self._expression(module, expr.args[0], bindings, gid, uint, int64,
-                                     uint64, float64, input_buffers, uint_zero, ptr_value)
+                                     uint64, float64, input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
             result = module.id()
             module.emit(111, float64, result, index, section="function")  # OpConvertSToF
             return result
@@ -442,16 +448,16 @@ class SpirvEmitter:
             return result
         if isinstance(expr, UnopExpr) and expr.op == "-":
             operand = self._expression(module, expr.operand, bindings, gid, uint, int64, uint64, float64,
-                                       input_buffers, uint_zero, ptr_value)
+                                       input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
             result = module.id(); opcode = 127 if isinstance(expr.type, IntType) else 126
             module.emit(opcode, int64 if isinstance(expr.type, IntType) else float64, result, operand,
                         section="function")
             return result
         if isinstance(expr, BinopExpr):
             left = self._expression(module, expr.left, bindings, gid, uint, int64, uint64, float64,
-                                    input_buffers, uint_zero, ptr_value)
+                                    input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
             right = self._expression(module, expr.right, bindings, gid, uint, int64, uint64, float64,
-                                     input_buffers, uint_zero, ptr_value)
+                                     input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
             if expr.op in ("<", ">", "<=", ">=", "==", "!="):
                 result = module.id()
                 integer = isinstance(expr.left.type, IntType)
@@ -478,11 +484,11 @@ class SpirvEmitter:
             return result
         if isinstance(expr, IfExpr):
             condition = self._expression(module, expr.condition, bindings, gid, uint, int64,
-                                         uint64, float64, input_buffers, uint_zero, ptr_value)
+                                         uint64, float64, input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
             yes = self._expression(module, expr.then_branch, bindings, gid, uint, int64,
-                                   uint64, float64, input_buffers, uint_zero, ptr_value)
+                                   uint64, float64, input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
             no = self._expression(module, expr.else_branch, bindings, gid, uint, int64,
-                                  uint64, float64, input_buffers, uint_zero, ptr_value)
+                                  uint64, float64, input_buffers, uint_zero, ptr_value, push, ptr_push_uint)
             result = module.id()
             module.emit(169, int64 if isinstance(expr.type, IntType) else float64,
                         result, condition, yes, no, section="function")

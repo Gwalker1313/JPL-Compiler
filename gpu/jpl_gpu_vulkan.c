@@ -220,7 +220,7 @@ static cached_kernel *get_cached_kernel(const char *path, int input_count, int *
     .bindingCount = (uint32_t) input_count + 1, .pBindings = bindings,
   };
   VkPushConstantRange range = {
-    .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .size = sizeof(uint32_t),
+    .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .size = 5 * sizeof(uint32_t),
   };
   if (!okay(vkCreateDescriptorSetLayout(device, &layout_info, 0, &candidate.descriptor_layout))) goto fail;
   VkPipelineLayoutCreateInfo pipeline_layout_info = {
@@ -276,9 +276,15 @@ fail_pipeline: vkDestroyPipeline(device,pipeline,0); fail_pipeline_layout: vkDes
 
 static void *dispatch_file(const char *path, uint32_t count,
                            const void *const *inputs, const uint64_t *input_counts,
-                           uint32_t input_count, int requires_float64) {
+                           uint32_t input_count, const uint64_t *dimensions,
+                           uint32_t rank, int requires_float64) {
   if (!count || !jpl_gpu_supports(0, requires_float64)) return 0;
-  if (input_count > 16) return 0;
+  if (input_count > 16 || rank > 4) return 0;
+  uint32_t push_constants[5] = {count, 1, 1, 1, 1};
+  for (uint32_t i = 0; i < rank; i++) {
+    if (!dimensions || !dimensions[i] || dimensions[i] > UINT32_MAX) return 0;
+    push_constants[i + 1] = (uint32_t) dimensions[i];
+  }
   VkBuffer input_buffers[16] = {0};
   for (uint32_t i = 0; i < input_count; i++) {
     if (!inputs || !input_counts || input_counts[i] < count ||
@@ -363,7 +369,7 @@ static void *dispatch_file(const char *path, uint32_t count,
   vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE,
                           kernel->pipeline_layout, 0, 1, &set, 0, 0);
   vkCmdPushConstants(command, kernel->pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                     0, sizeof(count), &count);
+                     0, sizeof(push_constants), push_constants);
   vkCmdDispatch(command, (count + 63) / 64, 1, 1);
   if (!okay(vkEndCommandBuffer(command))) goto fail;
   VkSubmitInfo submit = {
@@ -392,37 +398,49 @@ fail:
 }
 
 int64_t *jpl_gpu_dispatch_i64_file(const char *path, uint32_t count) {
-  return dispatch_file(path, count, 0, 0, 0, 0);
+  return dispatch_file(path, count, 0, 0, 0, 0, 0, 0);
 }
 
 int64_t *jpl_gpu_dispatch_i64_unary_file(const char *path, uint32_t count,
                                          const int64_t *input, uint64_t input_count) {
   const void *inputs[] = {input}; uint64_t counts[] = {input_count};
-  return dispatch_file(path, count, inputs, counts, 1, 0);
+  return dispatch_file(path, count, inputs, counts, 1, 0, 0, 0);
 }
 
 double *jpl_gpu_dispatch_f64_file(const char *path, uint32_t count) {
-  return dispatch_file(path, count, 0, 0, 0, 1);
+  return dispatch_file(path, count, 0, 0, 0, 0, 0, 1);
 }
 
 double *jpl_gpu_dispatch_f64_unary_file(const char *path, uint32_t count,
                                         const double *input, uint64_t input_count) {
   const void *inputs[] = {input}; uint64_t counts[] = {input_count};
-  return dispatch_file(path, count, inputs, counts, 1, 1);
+  return dispatch_file(path, count, inputs, counts, 1, 0, 0, 1);
 }
 
 int64_t *jpl_gpu_dispatch_i64_multi_file(const char *path, uint32_t count,
                                          const void *const *inputs,
                                          const uint64_t *input_counts,
                                          uint32_t input_count) {
-  return dispatch_file(path, count, inputs, input_counts, input_count, 0);
+  return dispatch_file(path, count, inputs, input_counts, input_count, 0, 0, 0);
 }
 
 double *jpl_gpu_dispatch_f64_multi_file(const char *path, uint32_t count,
                                         const void *const *inputs,
                                         const uint64_t *input_counts,
                                         uint32_t input_count) {
-  return dispatch_file(path, count, inputs, input_counts, input_count, 1);
+  return dispatch_file(path, count, inputs, input_counts, input_count, 0, 0, 1);
+}
+
+int64_t *jpl_gpu_dispatch_i64_multi_dims_file(const char *path, uint32_t count,
+                                              const void *const *inputs, const uint64_t *input_counts,
+                                              uint32_t input_count, const uint64_t *dimensions, uint32_t rank) {
+  return dispatch_file(path, count, inputs, input_counts, input_count, dimensions, rank, 0);
+}
+
+double *jpl_gpu_dispatch_f64_multi_dims_file(const char *path, uint32_t count,
+                                             const void *const *inputs, const uint64_t *input_counts,
+                                             uint32_t input_count, const uint64_t *dimensions, uint32_t rank) {
+  return dispatch_file(path, count, inputs, input_counts, input_count, dimensions, rank, 1);
 }
 
 int jpl_gpu_launch_i64_file(const char *path, uint32_t count, int64_t *out) {
