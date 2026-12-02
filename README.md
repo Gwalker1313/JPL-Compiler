@@ -94,6 +94,59 @@ python3 src/compiler.py -c -g tests/array_loop.jpl
 JPLGPUDEBUG=1 arch -x86_64 tests/array_loop
 ```
 
+## Compiler options
+
+Invoke the compiler as `python3 src/compiler.py [options] program.jpl`. The
+source file is required; options may appear before or after it.
+
+| Option | Result |
+| --- | --- |
+| `-l` | Lex only. Prints tokens and stops before parsing. |
+| `-p` | Parse only. Prints the AST and stops before type checking. |
+| `-t` | Type-check only. Prints the checked AST and stops before code generation. |
+| `-c` | Generate LLVM IR, assemble/lower/link native code, and write the executable beside the source. |
+| `-g` | Generate `<program>.gpu/manifest.json` and eligible Vulkan SPIR-V modules. With `-c`, link runtime GPU selection into the executable. |
+| `-k` | Keep compiler intermediates: `<program>.ll`, `<program>.bc`, and `<program>.o`. It is useful with `-c`; they are removed by default. |
+
+Useful combinations:
+
+```sh
+# Native CPU executable only.
+python3 src/compiler.py -c program.jpl
+
+# SPIR-V manifest/modules only; no native executable.
+python3 src/compiler.py -g program.jpl
+
+# Native executable with automatic Vulkan dispatch and CPU fallback.
+python3 src/compiler.py -c -g program.jpl
+
+# Preserve LLVM intermediates for inspection.
+python3 src/compiler.py -c -g -k program.jpl
+```
+
+`-l`, `-p`, and `-t` are inspection endpoints: if supplied, the compiler
+stops at that phase rather than continuing to `-c` or `-g`.
+
+### Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `JPLGPUDEBUG=1` | Print selected-device, dispatch, cache, and CPU-fallback diagnostics at runtime. |
+| `JPLRTDEBUG=1` | Print selected C runtime diagnostics, including allocations and runtime entry. |
+| `LLVM_AS`, `LLC` | Override the paths to `llvm-as` and `llc`. |
+| `CC` | Override the native linker/compiler driver; defaults to `clang`. |
+| `VK_DRIVER_FILES` | Select a Vulkan ICD for one process; useful for testing a local Mesa/Dozen build under WSL. |
+| `MESA_D3D12_DEFAULT_ADAPTER_NAME` | Select a D3D12 adapter by name under Mesa/WSL, for example `AMD` or `NVIDIA`. |
+
+For example, run a WSL/Dozen build against the local ICD with diagnostics:
+
+```sh
+MESA_D3D12_DEFAULT_ADAPTER_NAME=AMD \
+VK_DRIVER_FILES="$HOME/.local/mesa-dzn/share/vulkan/icd.d/dzn_icd.x86_64.json" \
+JPLGPUDEBUG=1 \
+./program
+```
+
 ## Current capability
 
 `-c` uses direct LLVM IR lowering (`llvm-as` → `llc` → `clang`) and links the
