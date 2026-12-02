@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from llvmlite import binding as llvm
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -11,7 +13,9 @@ class LLVMBackendTests(unittest.TestCase):
     def test_compiles_and_runs_through_llvm_object_pipeline(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "answer.jpl"
-            source.write_text("show 40 + 2\n", encoding="utf-8")
+            source.write_text(
+                "show 40 + 2\nshow argnum\nshow args[0]\n"
+                "show false && args[100] == 0\n", encoding="utf-8")
             result = subprocess.run([sys.executable, str(ROOT / "src" / "compiler.py"),
                                      "-c", "-k", str(source)], cwd=ROOT, text=True,
                                     capture_output=True, check=True)
@@ -19,9 +23,11 @@ class LLVMBackendTests(unittest.TestCase):
             ir = source.with_suffix(".ll").read_text(encoding="utf-8")
             self.assertIn("define void @jpl_main", ir)
             self.assertNotIn("#include", ir)
-            output = subprocess.run(["arch", "-x86_64", str(source.with_suffix(""))],
-                                    text=True, capture_output=True, check=True)
-            self.assertEqual(output.stdout, "42\n")
+            with llvm.parse_bitcode(source.with_suffix(".bc").read_bytes()) as module:
+                module.verify()
+            output = subprocess.run([str(source.with_suffix("")), "123"],
+                                    text=True, capture_output=True, check=True, timeout=10)
+            self.assertEqual(output.stdout, "42\n1\n123\nfalse\n")
 
     def test_combined_cpu_and_gpu_artifacts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -34,11 +40,11 @@ class LLVMBackendTests(unittest.TestCase):
             self.assertTrue(source.with_suffix("").with_name("kernel.gpu").joinpath(
                 "jpl_kernel_0.spv").exists())
             ir = source.with_suffix(".ll").read_text(encoding="utf-8")
-            self.assertIn("@jpl_gpu_dispatch_i64_file", ir)
+            self.assertIn("call ptr @jpl_gpu_dispatch_i64_multi_dims_file", ir)
             self.assertIn("phi ptr", ir)
             self.assertNotIn("@jpl_gpu_launch_i64_file", ir)
 
-    def test_gpu_input_loop_uses_the_unary_dispatch_abi(self):
+    def test_gpu_input_loop_calls_dispatch_with_one_input(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "chain.jpl"
             source.write_text(
@@ -48,7 +54,9 @@ class LLVMBackendTests(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT / "src" / "compiler.py"),
                             "-c", "-g", "-k", str(source)], cwd=ROOT, check=True)
             ir = source.with_suffix(".ll").read_text(encoding="utf-8")
-            self.assertIn("@jpl_gpu_dispatch_i64_unary_file", ir)
+            calls = [line for line in ir.splitlines()
+                     if "call ptr @jpl_gpu_dispatch_i64_multi_dims_file" in line]
+            self.assertTrue(any(", i32 1, ptr " in line for line in calls))
 
     def test_gpu_multidimensional_multi_input_map_uses_general_dispatch_abi(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -61,7 +69,9 @@ class LLVMBackendTests(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT / "src" / "compiler.py"),
                             "-c", "-g", "-k", str(source)], cwd=ROOT, check=True)
             ir = source.with_suffix(".ll").read_text(encoding="utf-8")
-            self.assertIn("@jpl_gpu_dispatch_i64_multi_file", ir)
+            calls = [line for line in ir.splitlines()
+                     if "call ptr @jpl_gpu_dispatch_i64_multi_dims_file" in line]
+            self.assertTrue(any(", i32 2, ptr " in line and line.endswith(", i32 2)") for line in calls))
 
     def test_gpu_sum_preserves_the_cpu_fold_as_a_runtime_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -81,7 +91,7 @@ class LLVMBackendTests(unittest.TestCase):
                 "show pixels[1].r\n", encoding="utf-8")
             subprocess.run([sys.executable, str(ROOT / "src" / "compiler.py"),
                             "-c", "-g", "-k", str(source)], cwd=ROOT, check=True)
-            self.assertIn("@jpl_gpu_dispatch_rgba_multi_dims_file",
+            self.assertIn("call ptr @jpl_gpu_dispatch_rgba_multi_dims_file",
                           source.with_suffix(".ll").read_text(encoding="utf-8"))
 
     def test_float_loop_has_gpu_dispatch_with_cpu_fallback_abi(self):
@@ -94,7 +104,7 @@ class LLVMBackendTests(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT / "src" / "compiler.py"),
                             "-c", "-g", "-k", str(source)], cwd=ROOT, check=True)
             ir = source.with_suffix(".ll").read_text(encoding="utf-8")
-            self.assertIn("@jpl_gpu_dispatch_f64_unary_file", ir)
+            self.assertIn("call ptr @jpl_gpu_dispatch_f64_multi_dims_file", ir)
 
     def test_struct_arrays_nested_arrays_and_padded_aggregate_layout(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -116,9 +126,9 @@ class LLVMBackendTests(unittest.TestCase):
                                     capture_output=True, check=True)
             self.assertIn("Compilation succeeded", result.stdout)
             ir = source.with_suffix(".ll").read_text(encoding="utf-8")
-            self.assertIn("%struct.entry = type {i1, i64, {i64, ptr}}", ir)
+            self.assertIn("%struct.entry=type{i1,i64,{i64,ptr}}", ir.replace(" ", ""))
             self.assertIn("ptrtoint ptr", ir)
-            output = subprocess.run(["arch", "-x86_64", str(source.with_suffix(""))],
+            output = subprocess.run([str(source.with_suffix(""))],
                                     text=True, capture_output=True, check=True)
             self.assertEqual(output.stdout,
                              "[{true, 0, [0, 1]}, {false, 10, [1, 2]}, {true, 20, [2, 3]}]\n"
@@ -134,12 +144,11 @@ class LLVMBackendTests(unittest.TestCase):
                 "show if true then void else void\n", encoding="utf-8")
             subprocess.run([sys.executable, str(ROOT / "src" / "compiler.py"),
                             "-c", str(source)], cwd=ROOT, check=True)
-            output = subprocess.run(["arch", "-x86_64", str(source.with_suffix(""))],
+            output = subprocess.run([str(source.with_suffix(""))],
                                     text=True, capture_output=True, check=True)
             self.assertEqual(output.stdout, "void\nvoid\n")
 
-    def test_image_write_uses_the_scalar_runtime_abi(self):
-        """Link the image writer, which is intentionally not struct-by-value."""
+    def test_image_round_trip_uses_the_scalar_runtime_abi(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "image.jpl"
             source.write_text(
@@ -153,6 +162,9 @@ class LLVMBackendTests(unittest.TestCase):
             self.assertIn("@read_image_parts", ir)
             self.assertIn("@write_image_parts", ir)
             self.assertIn("define void @jpl_main(i64 %count, ptr %data)", ir)
+            (Path(directory) / "input.png").write_bytes((ROOT / "examples/sample.png").read_bytes())
+            subprocess.run([str(source.with_suffix(""))], cwd=directory, check=True, timeout=10)
+            self.assertTrue((Path(directory) / "output.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
 
 if __name__ == "__main__":

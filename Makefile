@@ -1,17 +1,20 @@
 TEST=test.jpl
 
-.PHONY: all setup run compile clean
+.PHONY: all setup activate run compile clean
 
 all: setup
 
 setup:
 	./scripts/setup.sh
 
-compile: compiler.py
-	python3 -m py_compile $^
+activate:
+	@printf '%s\n' 'Run this in your current shell:' '  . venv/bin/activate'
+
+compile:
+	venv/bin/python -m py_compile src/compiler.py
 
 run:
-	python3 src/compiler.py $(FLAGS) $(TEST)
+	venv/bin/python src/compiler.py $(FLAGS) $(TEST)
 
 test2:
 	@echo "Running tests for HW2..."

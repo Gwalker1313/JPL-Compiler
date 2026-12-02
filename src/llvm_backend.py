@@ -1,381 +1,544 @@
-"""Direct LLVM IR lowering for the scalar JPL execution subset."""
-from ast_nodes import (ArrayIndexExpr, ArrayLiteralExpr, ArrayLoopExpr, ArrayLValue, ArrayType, AssertCmd, AssertStmt, BinopExpr, BoolType, CallExpr,
-    DotExpr, FalseExpr, FloatExpr, FloatType, FnCmd, IfExpr, IntExpr, IntType, LetCmd,
-    LetStmt, PrintCmd, ReadCmd, ReturnStmt, ShowCmd, StructCmd, StructLiteralExpr, StructType, SumLoopExpr, TimeCmd, TrueExpr, UnopExpr, VarExpr, VoidExpr, VoidType, WriteCmd)
+"""Typed LLVM lowering and native object emission for JPL."""
 
-class LLVMBackendError(Exception): pass
+from llvmlite import binding as llvm, ir
+
+from ast_nodes import (
+    ArrayIndexExpr, ArrayLiteralExpr, ArrayLoopExpr, ArrayLValue, ArrayType,
+    AssertCmd, AssertStmt, BinopExpr, BoolType, CallExpr, DotExpr, FalseExpr,
+    FloatExpr, FloatType, FnCmd, IfExpr, IntExpr, IntType, LetCmd, LetStmt,
+    PrintCmd, ReadCmd, ReturnStmt, ShowCmd, StructCmd, StructLiteralExpr,
+    StructType, SumLoopExpr, TimeCmd, TrueExpr, UnopExpr, VarExpr, VoidExpr,
+    VoidType, WriteCmd,
+)
+from jpl_builtins import FLOAT_TO_FLOAT, TWO_FLOATS_TO_FLOAT
+
+I1, I8, I32, I64 = (ir.IntType(bits) for bits in (1, 8, 32, 64))
+F64, PTR, VOID = ir.DoubleType(), ir.PointerType(), ir.VoidType()
+ZERO, ONE, NULL = I64(0), I64(1), PTR(None)
+IMAGE = ir.LiteralStructType((I64, I64, PTR))
+ARGS = ir.LiteralStructType((I64, PTR))
+SCALAR_TYPES = {IntType: I64, BoolType: I1, FloatType: F64, VoidType: VOID}
+SHOW_TYPES = {IntType: "IntType", BoolType: "BoolType",
+              FloatType: "FloatType", VoidType: "VoidType"}
+INTEGER_OPS = {"+": "add", "-": "sub", "*": "mul", "/": "sdiv", "%": "srem"}
+FLOAT_OPS = {"+": "fadd", "-": "fsub", "*": "fmul", "/": "fdiv", "%": "frem"}
+
+
+class LLVMBackendError(Exception):
+    pass
+
 
 class LLVMBackend:
-    def __init__(self, target_triple, gpu_enabled=False, gpu_directory=None): self.globals=[]; self.functions=[]; self.g=0; self.target_triple=target_triple; self.gpu_enabled=gpu_enabled; self.gpu_directory=gpu_directory; self.structs={'rgba':[('r', FloatType(-1)),('g', FloatType(-1)),('b', FloatType(-1)),('a', FloatType(-1))]}
+    def __init__(self, target_triple, gpu_enabled=False, gpu_directory=None):
+        self.module = ir.Module(name="jpl", context=ir.Context())
+        self.module.triple = target_triple
+        self.gpu_enabled = gpu_enabled
+        self.gpu_directory = gpu_directory
+        self.structs = {"rgba": [(name, FloatType(-1)) for name in "rgba"]}
+        self.struct_types = {}
+        self.runtime = {}
+        self.functions = {}
+        self.strings = {}
 
-    def kernel_path(self, kernel_id):
-        return self.string(f'{self.gpu_directory}/jpl_kernel_{kernel_id}.spv')
-    def typ(self, t):
-        if isinstance(t, IntType): return 'i64'
-        if isinstance(t, FloatType): return 'double'
-        if isinstance(t, BoolType): return 'i1'
-        if isinstance(t, VoidType): return 'void'
-        if isinstance(t, StructType): return f'%struct.{t.name}'
-        if isinstance(t, ArrayType):
-            return '{' + ', '.join(['i64'] * t.rank + ['ptr']) + '}'
-        raise LLVMBackendError(f'unsupported CPU type: {type(t).__name__}')
-    def showtyp(self, t):
-        if isinstance(t, VoidType): return '(VoidType)'
-        if isinstance(t, IntType): return '(IntType)'
-        if isinstance(t, FloatType): return '(FloatType)'
-        if isinstance(t, BoolType): return '(BoolType)'
-        if isinstance(t, ArrayType): return f'(ArrayType {self.showtyp(t.element_type)} {t.rank})'
-        if isinstance(t, StructType):
-            fields = self.structs.get(t.name)
-            if fields is None: raise LLVMBackendError(f'unknown struct type: {t.name}')
-            return '(TupleType ' + ' '.join(self.showtyp(field_type) for _, field_type in fields) + ')'
-        raise LLVMBackendError(f'cannot show {type(t).__name__}')
-    def string(self, text):
-        raw=text.encode()+b'\0'; n=f'@.str.{self.g}'; self.g+=1
-        data=''.join(chr(x) if 32<=x<127 and x not in (34,92) else f'\\{x:02X}' for x in raw)
-        self.globals.append(f'{n} = private unnamed_addr constant [{len(raw)} x i8] c"{data}"')
-        return n,len(raw)
+    def typ(self, typ):
+        if isinstance(typ, ArrayType):
+            return ir.LiteralStructType((I64,) * typ.rank + (PTR,))
+        if isinstance(typ, StructType):
+            return self.struct_types[typ.name]
+        return SCALAR_TYPES[type(typ)]
+
+    def show_type(self, typ):
+        if isinstance(typ, ArrayType):
+            return f"(ArrayType {self.show_type(typ.element_type)} {typ.rank})"
+        if isinstance(typ, StructType):
+            fields = " ".join(self.show_type(t) for _, t in self.structs[typ.name])
+            return f"(TupleType {fields})"
+        return f"({SHOW_TYPES[type(typ)]})"
+
+    def function(self, name, result, *params):
+        return ir.Function(self.module, ir.FunctionType(result, params), name=name)
+
+    def declare_runtime(self):
+        signatures = {
+            "fail_assertion": (VOID, PTR),
+            "jpl_alloc": (PTR, I64),
+            "jpl_retain": (VOID, PTR),
+            "jpl_release": (VOID, PTR),
+            "show": (VOID, PTR, PTR),
+            "print": (VOID, PTR),
+            "get_time": (F64,),
+            "print_time": (VOID, F64),
+            "read_image_parts": (VOID, PTR, PTR, PTR, PTR),
+            "write_image_parts": (VOID, I64, I64, PTR, PTR),
+            "to_int": (I64, F64),
+            "to_float": (F64, I64),
+        }
+        for name in FLOAT_TO_FLOAT:
+            signatures[name] = (F64, F64)
+        for name in TWO_FLOATS_TO_FLOAT:
+            signatures[name] = (F64, F64, F64)
+        if self.gpu_enabled:
+            for kind in ("i64", "f64", "rgba"):
+                signatures[f"jpl_gpu_dispatch_{kind}_multi_dims_file"] = (
+                    PTR, PTR, I32, PTR, PTR, I32, PTR, I32,
+                )
+            signatures.update(jpl_gpu_shutdown=(VOID,), jpl_gpu_retain=(VOID, PTR),
+                              jpl_gpu_release=(VOID, PTR))
+        self.runtime = {name: self.function(name, *signature)
+                        for name, signature in signatures.items()}
+
+    def string(self, value):
+        if value not in self.strings:
+            data = bytearray(value.encode("utf-8") + b"\0")
+            typ = ir.ArrayType(I8, len(data))
+            global_value = ir.GlobalVariable(self.module, typ, name=f".str.{len(self.strings)}")
+            global_value.linkage = "private"
+            global_value.global_constant = True
+            global_value.unnamed_addr = True
+            global_value.initializer = typ(data)
+            self.strings[value] = global_value
+        return self.strings[value]
+
     def program(self, program):
         for cmd in program.commands:
-            if isinstance(cmd, StructCmd): self.structs[cmd.name]=cmd.fields
-        for cmd in program.commands:
-            if isinstance(cmd,FnCmd): self.function(cmd.name,cmd.params,cmd.return_type,cmd.body)
-        self.function('jpl_main_impl',[],None,[x for x in program.commands
-                                                if not isinstance(x,(FnCmd,StructCmd))], True)
-        shutdown = '  call void @jpl_gpu_shutdown()\n' if self.gpu_enabled else ''
-        self.functions.append('''define void @jpl_main(i64 %count, ptr %data) {
-entry:
-  %part = insertvalue {i64, ptr} poison, i64 %count, 0
-  %compact = insertvalue {i64, ptr} %part, ptr %data, 1
-  call void @jpl_main_impl({i64, ptr} %compact)
-''' + shutdown + '''
-  ret void
-}''')
-        structs=[f'%struct.{name} = type {{' + ', '.join(self.typ(field_type) for _,field_type in fields) + '}' for name,fields in self.structs.items()]
-        math=['sqrt','exp','sin','cos','tan','asin','acos','atan','log']
-        gpu_declarations=(['declare ptr @jpl_gpu_dispatch_i64_file(ptr, i32)',
-                           'declare ptr @jpl_gpu_dispatch_i64_unary_file(ptr, i32, ptr, i64)',
-                           'declare ptr @jpl_gpu_dispatch_f64_file(ptr, i32)',
-                           'declare ptr @jpl_gpu_dispatch_f64_unary_file(ptr, i32, ptr, i64)',
-                           'declare ptr @jpl_gpu_dispatch_i64_multi_file(ptr, i32, ptr, ptr, i32)',
-                           'declare ptr @jpl_gpu_dispatch_f64_multi_file(ptr, i32, ptr, ptr, i32)',
-                           'declare ptr @jpl_gpu_dispatch_i64_multi_dims_file(ptr, i32, ptr, ptr, i32, ptr, i32)',
-                           'declare ptr @jpl_gpu_dispatch_f64_multi_dims_file(ptr, i32, ptr, ptr, i32, ptr, i32)',
-                           'declare ptr @jpl_gpu_dispatch_rgba_multi_dims_file(ptr, i32, ptr, ptr, i32, ptr, i32)',
-                           'declare void @jpl_gpu_retain(ptr)',
-                           'declare void @jpl_gpu_release(ptr)',
-                           'declare void @jpl_gpu_shutdown()']
-                          if self.gpu_enabled else [])
-        pre=[f'target triple = "{self.target_triple}"',*structs,'declare void @fail_assertion(ptr)','declare ptr @jpl_alloc(i64)','declare void @jpl_retain(ptr)','declare void @jpl_release(ptr)',*gpu_declarations,'declare void @show(ptr, ptr)','declare void @print(ptr)','declare double @get_time()','declare void @print_time(double)','declare void @read_image_parts(ptr, ptr, ptr, ptr)','declare void @write_image_parts(i64, i64, ptr, ptr)',*(f'declare double @{name}(double)' for name in math),'declare double @pow(double, double)','declare double @atan2(double, double)','declare i64 @to_int(double)','declare double @to_float(i64)','']
-        return '\n'.join(pre+self.globals+['']+self.functions)+'\n'
-    def function(self,name,params,result,body,main=False):
-        f=_Function(self,name,params,result,main)
-        for stmt in body: f.stmt(stmt)
-        if main:
-            f.release_owned_arrays()
-            f.emit('ret void')
-        elif not f.returned:
-            if isinstance(result, VoidType):
-                f.release_owned_arrays()
-                f.emit('ret void')
-            else: raise LLVMBackendError(f"function '{name}' has no return")
-        self.functions.append(f.render())
+            if isinstance(cmd, StructCmd):
+                self.structs[cmd.name] = cmd.fields
+        for name in self.structs:
+            self.struct_types[name] = self.module.context.get_identified_type(f"struct.{name}")
+        for name, fields in self.structs.items():
+            self.struct_types[name].set_body(*(self.typ(typ) for _, typ in fields))
 
-class _Function:
-    def __init__(self,b,name,params,result,main):
-        self.b=b; self.lines=['entry:']; self.val={}; self.n=0; self.bn=0; self.returned=False; self.owned_arrays=[]
-        if main:
-            self.head=f'define void @{name}({{i64, ptr}} %args)'; self.emit('%argnum = extractvalue {i64, ptr} %args, 0'); self.val['argnum']=('i64','%argnum'); self.val['args']=('{i64, ptr}','%args')
+        self.declare_runtime()
+        entry = self.function("jpl_main", VOID, I64, PTR)
+        main = self.function("jpl_main_impl", VOID, ARGS)
+        main.linkage = "internal"
+        functions = [cmd for cmd in program.commands if isinstance(cmd, FnCmd)]
+        for cmd in functions:
+            # Keep user function names out of the runtime symbol namespace.
+            fn = self.function(f"jpl.fn.{cmd.name}", self.typ(cmd.return_type),
+                               *(self.typ(param.type) for param in cmd.params))
+            fn.linkage = "internal"
+            self.functions[cmd.name] = fn
+        for cmd in functions:
+            lowering = FunctionLowering(self, self.functions[cmd.name])
+            for param, value in zip(cmd.params, lowering.function.args):
+                lowering.bind(param.lvalue, value)
+            lowering.body(cmd.body)
+
+        lowering = FunctionLowering(self, main)
+        lowering.values["args"] = main.args[0]
+        lowering.values["argnum"] = lowering.builder.extract_value(main.args[0], 0)
+        lowering.body(cmd for cmd in program.commands if not isinstance(cmd, (FnCmd, StructCmd)))
+
+        lowering = FunctionLowering(self, entry)
+        entry.args[0].name = "count"
+        entry.args[1].name = "data"
+        builder = lowering.builder
+        builder.call(main, [lowering.aggregate(ARGS, entry.args)])
+        if self.gpu_enabled:
+            lowering.call("jpl_gpu_shutdown")
+        builder.ret_void()
+        return self.module
+
+
+def emit_native(module, object_path, ir_path=None, bitcode_path=None):
+    """Verify the built module and emit native code for its runtime ABI."""
+    # An arm64 Python process can still target the x86-64 macOS runtime.
+    llvm.initialize_all_targets()
+    llvm.initialize_all_asmprinters()
+    target = llvm.Target.from_triple(module.triple)
+    with target.create_target_machine(opt=3, reloc="pic", codemodel="small") as machine:
+        module.data_layout = str(machine.target_data)
+        with llvm.parse_assembly(str(module)) as verified:
+            verified.verify()
+            if ir_path is not None:
+                ir_path.write_text(str(verified), encoding="utf-8")
+            if bitcode_path is not None:
+                bitcode_path.write_bytes(verified.as_bitcode())
+            object_path.write_bytes(machine.emit_object(verified))
+
+
+class FunctionLowering:
+    def __init__(self, backend, function):
+        self.backend = backend
+        self.function = function
+        self.builder = ir.IRBuilder(function.append_basic_block("entry"))
+        self.values = {}
+        self.owned_arrays = []
+
+    def call(self, name, *args):
+        return self.builder.call(self.backend.runtime[name], args)
+
+    def string(self, text):
+        return self.builder.gep(self.backend.string(text), [ZERO, ZERO], inbounds=True)
+
+    def aggregate(self, typ, values):
+        result = typ(ir.Undefined)
+        for index, value in enumerate(values):
+            result = self.builder.insert_value(result, value, index)
+        return result
+
+    def branch_from(self, target):
+        block = self.builder.block
+        self.builder.branch(target)
+        return block
+
+    def blocks(self, *names):
+        return tuple(self.function.append_basic_block(name) for name in names)
+
+    def phi(self, typ, *incoming):
+        result = self.builder.phi(typ)
+        for value, block in incoming:
+            result.add_incoming(value, block)
+        return result
+
+    def guard(self, condition, message):
+        builder = self.builder
+        success, failure = self.blocks("ok", "fail")
+        builder.cbranch(condition, success, failure)
+        builder.position_at_end(failure)
+        self.call("fail_assertion", self.string(message))
+        builder.unreachable()
+        builder.position_at_end(success)
+
+    def allocate(self, typ, count):
+        end = self.element_pointer(NULL, typ, ONE)
+        stride = self.builder.ptrtoint(end, I64)
+        return self.call("jpl_alloc", self.builder.mul(count, stride))
+
+    def element_pointer(self, data, typ, index):
+        return self.builder.gep(data, [index], source_etype=typ)
+
+    def array_data(self, value):
+        return self.builder.extract_value(value, len(value.type.elements) - 1)
+
+    def array_reference(self, action, data):
+        self.call(f"jpl_{action}", data)
+        if self.backend.gpu_enabled:
+            self.call(f"jpl_gpu_{action}", data)
+
+    def release_arrays(self, transferred=None):
+        for binding, (_, _, data) in enumerate(self.owned_arrays):
+            if binding != transferred:
+                self.array_reference("release", data)
+
+    def bind(self, lvalue, value):
+        self.values[lvalue.name] = value
+        if isinstance(lvalue, ArrayLValue):
+            for index, name in enumerate(lvalue.dims):
+                self.values[name] = self.builder.extract_value(value, index)
+
+    @staticmethod
+    def borrowed(expr):
+        return isinstance(expr, (VarExpr, DotExpr, ArrayIndexExpr))
+
+    def contains_array(self, typ):
+        return isinstance(typ, ArrayType) or (
+            isinstance(typ, StructType) and any(
+                self.contains_array(field) for _, field in self.backend.structs[typ.name]
+            )
+        )
+
+    def body(self, commands):
+        for cmd in commands:
+            if self.builder.block.is_terminated:
+                break
+            self.statement(cmd)
+        if not self.builder.block.is_terminated:
+            if self.function.function_type.return_type != VOID:
+                raise LLVMBackendError(f"function '{self.function.name}' has no return")
+            self.release_arrays()
+            self.builder.ret_void()
+
+    def statement(self, cmd):
+        builder = self.builder
+        if isinstance(cmd, ReadCmd):
+            result = builder.alloca(IMAGE)
+            fields = [builder.gep(result, [ZERO, I32(i)]) for i in range(3)]
+            self.call("read_image_parts", *fields, self.string(cmd.filename.strip('"')))
+            value = builder.load(result, typ=IMAGE)
+            self.bind(cmd.argument, value)
+            self.owned_arrays.append((cmd.argument.name, value, self.array_data(value)))
+        elif isinstance(cmd, WriteCmd):
+            value = self.expression(cmd.expr)
+            fields = [builder.extract_value(value, index) for index in range(3)]
+            self.call("write_image_parts", *fields, self.string(cmd.filename.strip('"')))
+        elif isinstance(cmd, TimeCmd):
+            before = self.call("get_time")
+            self.statement(cmd.command)
+            after = self.call("get_time")
+            self.call("print_time", builder.fsub(after, before))
+        elif isinstance(cmd, (LetCmd, LetStmt)):
+            value = self.expression(cmd.expr)
+            self.bind(cmd.lvalue, value)
+            if isinstance(cmd.expr.type, ArrayType):
+                data = self.array_data(value)
+                if self.borrowed(cmd.expr):
+                    self.array_reference("retain", data)
+                self.owned_arrays.append((cmd.lvalue.name, value, data))
+        elif isinstance(cmd, (AssertCmd, AssertStmt)):
+            self.guard(self.expression(cmd.expr), cmd.message.strip('"'))
+        elif isinstance(cmd, ShowCmd):
+            value = self.expression(cmd.expr)
+            data = NULL
+            if not isinstance(cmd.expr.type, VoidType):
+                data = builder.alloca(value.type)
+                builder.store(value, data)
+            self.call("show", self.string(self.backend.show_type(cmd.expr.type)), data)
+        elif isinstance(cmd, PrintCmd):
+            self.call("print", self.string(cmd.message.strip('"')))
+        elif isinstance(cmd, ReturnStmt):
+            value = self.expression(cmd.expr)
+            transferred = None
+            if isinstance(cmd.expr.type, ArrayType):
+                if isinstance(cmd.expr, VarExpr):
+                    transferred = next(
+                        (i for i, (name, owned, _) in enumerate(self.owned_arrays)
+                         if name == cmd.expr.name and value is owned), None
+                    )
+                if transferred is None and self.borrowed(cmd.expr):
+                    self.array_reference("retain", self.array_data(value))
+            self.release_arrays(transferred)
+            if isinstance(cmd.expr.type, VoidType):
+                builder.ret_void()
+            else:
+                builder.ret(value)
         else:
-            p=[]
-            for x in params:
-                t=b.typ(x.type); v='%arg_'+x.lvalue.name; p.append(t+' '+v); self.val[x.lvalue.name]=(t,v)
-                if isinstance(x.lvalue, ArrayLValue):
-                    for index, dimension_name in enumerate(x.lvalue.dims):
-                        dimension=self.tmp(); self.emit(f'{dimension} = extractvalue {t} {v}, {index}'); self.val[dimension_name]=('i64',dimension)
-            self.head=f'define {b.typ(result)} @{name}({", ".join(p)})'
-    def tmp(self): v=f'%v{self.n}'; self.n+=1; return v
-    def block(self,x): v=f'{x}{self.bn}'; self.bn+=1; return v
-    def emit(self,x): self.lines.append('  '+x)
-    def strptr(self,text):
-        n,l=self.b.string(text); v=self.tmp(); self.emit(f'{v} = getelementptr inbounds [{l} x i8], ptr {n}, i64 0, i64 0'); return v
-    def strptr_placeholder(self,name,length):
-        value=self.tmp(); self.emit(f'{value} = getelementptr inbounds [{length} x i8], ptr {name}, i64 0, i64 0'); return value
-    def allocation_bytes(self, count, element_type):
-        """Return an i64 byte count using LLVM's target ABI layout.
+            raise LLVMBackendError(f"unsupported CPU command: {type(cmd).__name__}")
 
-        Arrays store values consecutively.  Asking LLVM for the distance
-        between two hypothetical elements keeps structures, nested array
-        descriptors, padding, and future target triples correct without
-        duplicating the platform data layout in Python.
-        """
-        end = self.tmp()
-        self.emit(f'{end} = getelementptr {element_type}, ptr null, i64 1')
-        stride = self.tmp()
-        self.emit(f'{stride} = ptrtoint ptr {end} to i64')
-        total = self.tmp()
-        self.emit(f'{total} = mul i64 {count}, {stride}')
+    def expression(self, expr):
+        builder = self.builder
+        if isinstance(expr, IntExpr):
+            return I64(expr.value)
+        if isinstance(expr, FloatExpr):
+            return F64(expr.value)
+        if isinstance(expr, (TrueExpr, FalseExpr)):
+            return I1(int(isinstance(expr, TrueExpr)))
+        if isinstance(expr, VoidExpr):
+            return None
+        if isinstance(expr, VarExpr):
+            return self.values[expr.name]
+        if isinstance(expr, ArrayLiteralExpr):
+            element_type = self.backend.typ(expr.type.element_type)
+            count = I64(len(expr.elements))
+            data = self.allocate(element_type, count)
+            for index, element in enumerate(expr.elements):
+                value = self.expression(element)
+                builder.store(value, self.element_pointer(data, element_type, I64(index)))
+            return self.aggregate(self.backend.typ(expr.type), (count, data))
+        if isinstance(expr, StructLiteralExpr):
+            return self.aggregate(self.backend.typ(expr.type),
+                                  (self.expression(field) for field in expr.fields))
+        if isinstance(expr, DotExpr):
+            value = self.expression(expr.struct_expr)
+            fields = self.backend.structs[expr.struct_expr.type.name]
+            index = next(i for i, (name, _) in enumerate(fields) if name == expr.field)
+            return builder.extract_value(value, index)
+        if isinstance(expr, UnopExpr):
+            value = self.expression(expr.operand)
+            if expr.op == "-":
+                return builder.neg(value) if value.type == I64 else builder.fsub(F64(0.0), value)
+            return builder.not_(value)
+        if isinstance(expr, BinopExpr):
+            return self.binary(expr)
+        if isinstance(expr, IfExpr):
+            return self.conditional(expr)
+        if isinstance(expr, ArrayLoopExpr):
+            return self.array_loop(expr)
+        if isinstance(expr, SumLoopExpr):
+            return self.sum_loop(expr)
+        if isinstance(expr, ArrayIndexExpr):
+            array = self.expression(expr.array_expr)
+            offset = ZERO
+            for dimension, index_expr in enumerate(expr.indices):
+                index = self.expression(index_expr)
+                bound = builder.extract_value(array, dimension)
+                self.guard(builder.icmp_signed(">=", index, ZERO), "negative array index")
+                self.guard(builder.icmp_signed("<", index, bound), "index too large")
+                offset = builder.add(builder.mul(offset, bound), index)
+            typ = self.backend.typ(expr.type)
+            return builder.load(self.element_pointer(self.array_data(array), typ, offset), typ=typ)
+        if isinstance(expr, CallExpr):
+            arguments = [self.expression(arg) for arg in expr.args]
+            name = expr.function_name
+            function = self.backend.functions.get(name) or self.backend.runtime[name]
+            result = builder.call(function, arguments)
+            for arg, value in zip(expr.args, arguments):
+                if (isinstance(arg.type, ArrayType)
+                        and not self.borrowed(arg) and not self.contains_array(arg.type.element_type)):
+                    self.array_reference("release", self.array_data(value))
+            return result
+        raise LLVMBackendError(f"unsupported CPU expression: {type(expr).__name__}")
+
+    def binary(self, expr):
+        builder = self.builder
+        left = self.expression(expr.left)
+        op = expr.op
+        if op in ("&&", "||"):
+            left_exit = builder.block
+            right_block, end = self.blocks("logical.right", "logical.end")
+            if op == "&&":
+                builder.cbranch(left, right_block, end)
+            else:
+                builder.cbranch(left, end, right_block)
+            builder.position_at_end(right_block)
+            right = self.expression(expr.right)
+            right_exit = self.branch_from(end)
+            builder.position_at_end(end)
+            return self.phi(I1, (I1(int(op == "||")), left_exit), (right, right_exit))
+
+        right = self.expression(expr.right)
+        if op in ("/", "%") and left.type == I64:
+            self.guard(builder.icmp_signed("!=", right, ZERO), "division by zero")
+        operators = FLOAT_OPS if left.type == F64 else INTEGER_OPS
+        if op in operators:
+            return getattr(builder, operators[op])(left, right)
+        if left.type == F64:
+            return builder.fcmp_ordered(op, left, right)
+        return builder.icmp_signed(op, left, right)
+
+    def conditional(self, expr):
+        builder = self.builder
+        condition = self.expression(expr.condition)
+        yes, no, end = self.blocks("if.then", "if.else", "if.end")
+        builder.cbranch(condition, yes, no)
+        builder.position_at_end(yes)
+        yes_value = self.expression(expr.then_branch)
+        if isinstance(expr.type, ArrayType) and self.borrowed(expr.then_branch):
+            self.array_reference("retain", self.array_data(yes_value))
+        yes_exit = self.branch_from(end)
+        builder.position_at_end(no)
+        no_value = self.expression(expr.else_branch)
+        if isinstance(expr.type, ArrayType) and self.borrowed(expr.else_branch):
+            self.array_reference("retain", self.array_data(no_value))
+        no_exit = self.branch_from(end)
+        builder.position_at_end(end)
+        if isinstance(expr.type, VoidType):
+            return None
+        return self.phi(yes_value.type, (yes_value, yes_exit), (no_value, no_exit))
+
+    def loop_bounds(self, expr):
+        bounds = []
+        count = ONE
+        for binding in expr.bindings:
+            bound = self.expression(binding.bound)
+            self.guard(self.builder.icmp_signed(">", bound, ZERO), "non-positive loop bound")
+            bounds.append(bound)
+            count = self.builder.mul(count, bound)
+        return bounds, count
+
+    def loop_value(self, expr, bounds, index):
+        builder = self.builder
+        saved = self.values.copy()
+        for binding, bound in reversed(list(zip(expr.bindings, bounds))):
+            self.values[binding.name] = builder.srem(index, bound)
+            index = builder.sdiv(index, bound)
+        result = self.expression(expr.body)
+        self.values = saved
+        return result
+
+    def argument_vector(self, typ, values):
+        builder = self.builder
+        array = builder.alloca(ir.ArrayType(typ, len(values)))
+        for index, value in enumerate(values):
+            builder.store(value, builder.gep(array, [ZERO, I64(index)]))
+        return array
+
+    def gpu_dispatch(self, expr, typ, bounds, count):
+        if (not self.backend.gpu_enabled or not hasattr(expr, "gpu_kernel_id")
+                or len(bounds) > 4):
+            return None
+        kinds = {I64: "i64", F64: "f64", self.backend.struct_types["rgba"]: "rgba"}
+        kind = kinds.get(typ)
+        if kind is None:
+            return None
+        builder = self.builder
+        path = self.string(f"{self.backend.gpu_directory}/jpl_kernel_{expr.gpu_kernel_id}.spv")
+        inputs = [self.values[name] for name in getattr(expr, "gpu_input_names", ())]
+        pointers, counts = NULL, NULL
+        compatible = builder.icmp_unsigned("<=", count, I64(0xffffffff))
+        if inputs:
+            pointers = self.argument_vector(PTR, [self.array_data(value) for value in inputs])
+            # Kernels index inputs using the output's row-major strides.
+            sizes = []
+            for value in inputs:
+                size = ONE
+                for dimension, bound in enumerate(bounds):
+                    extent = builder.extract_value(value, dimension)
+                    size = builder.mul(size, extent)
+                    match = builder.icmp_signed("==" if dimension else ">=", extent, bound)
+                    compatible = builder.and_(compatible, match)
+                sizes.append(size)
+            counts = self.argument_vector(I64, sizes)
+        dimensions = self.argument_vector(I64, bounds)
+        # A zero count makes the runtime decline rather than truncate a large loop.
+        count32 = builder.select(compatible, builder.trunc(count, I32), I32(0))
+        return self.call(f"jpl_gpu_dispatch_{kind}_multi_dims_file", path, count32,
+                         pointers, counts, I32(len(inputs)), dimensions, I32(len(bounds)))
+
+    def array_loop(self, expr):
+        builder = self.builder
+        bounds, count = self.loop_bounds(expr)
+        typ = self.backend.typ(expr.body.type)
+        gpu = self.gpu_dispatch(expr, typ, bounds, count)
+        if gpu is not None:
+            cpu, join = self.blocks("array.cpu", "array.join")
+            gpu_exit = builder.block
+            builder.cbranch(builder.icmp_unsigned("!=", gpu, NULL), join, cpu)
+            builder.position_at_end(cpu)
+        data = self.allocate(typ, count)
+        head, body, done = self.blocks("array.head", "array.body", "array.end")
+        start = self.branch_from(head)
+        builder.position_at_end(head)
+        index = self.phi(I64, (ZERO, start))
+        builder.cbranch(builder.icmp_signed("<", index, count), body, done)
+        builder.position_at_end(body)
+        value = self.loop_value(expr, bounds, index)
+        builder.store(value, self.element_pointer(data, typ, index))
+        next_index = builder.add(index, ONE)
+        index.add_incoming(next_index, self.branch_from(head))
+        builder.position_at_end(done)
+        if gpu is not None:
+            self.branch_from(join)
+            builder.position_at_end(join)
+            data = self.phi(PTR, (data, done), (gpu, gpu_exit))
+        return self.aggregate(self.backend.typ(expr.type), [*bounds, data])
+
+    def sum_loop(self, expr):
+        builder = self.builder
+        bounds, count = self.loop_bounds(expr)
+        typ = self.backend.typ(expr.type)
+        gpu = self.gpu_dispatch(expr, typ, bounds, count)
+        if gpu is not None:
+            gpu_ok = builder.icmp_unsigned("!=", gpu, NULL)
+
+        head, body, done = self.blocks("sum.head", "sum.body", "sum.end")
+        start = self.branch_from(head)
+        builder.position_at_end(head)
+        index = self.phi(I64, (ZERO, start))
+        total = self.phi(typ, (typ(0), start))
+        builder.cbranch(builder.icmp_signed("<", index, count), body, done)
+        builder.position_at_end(body)
+        if gpu is not None:
+            mapped, cpu, join = self.blocks("sumgpu", "sum.cpu", "sum.value")
+            builder.cbranch(gpu_ok, mapped, cpu)
+            builder.position_at_end(mapped)
+            mapped_value = builder.load(self.element_pointer(gpu, typ, index), typ=typ)
+            self.branch_from(join)
+            builder.position_at_end(cpu)
+            cpu_value = self.loop_value(expr, bounds, index)
+            cpu_exit = self.branch_from(join)
+            builder.position_at_end(join)
+            value = self.phi(typ, (mapped_value, mapped), (cpu_value, cpu_exit))
+        else:
+            value = self.loop_value(expr, bounds, index)
+        add = builder.fadd if typ == F64 else builder.add
+        next_total = add(total, value)
+        next_index = builder.add(index, ONE)
+        back = self.branch_from(head)
+        total.add_incoming(next_total, back)
+        index.add_incoming(next_index, back)
+        builder.position_at_end(done)
+        if gpu is not None:
+            self.call("jpl_gpu_release", gpu)
         return total
-    def array_data(self, typ, value):
-        data=self.tmp()
-        # Array descriptors always store the backing pointer in their last field.
-        rank=typ.count('i64')
-        self.emit(f'{data} = extractvalue {typ} {value}, {rank}')
-        return data
-    def release_owned_arrays(self, except_name=None):
-        for name,data,gpu in self.owned_arrays:
-            if name != except_name:
-                # A dispatch can decline after code generation (unsupported
-                # device, feature, or a non-resident input), in which case the
-                # exact same descriptor contains a CPU arena allocation.  Both
-                # release routines deliberately ignore foreign pointers.
-                self.emit(f'call void @jpl_release(ptr {data})')
-                if self.b.gpu_enabled: self.emit(f'call void @jpl_gpu_release(ptr {data})')
-        self.owned_arrays=[]
-    def bind_owned_array(self, name, typ, value, borrowed, gpu=False):
-        data=self.array_data(typ, value)
-        if borrowed:
-            self.emit(f'call void @jpl_retain(ptr {data})')
-            if self.b.gpu_enabled: self.emit(f'call void @jpl_gpu_retain(ptr {data})')
-        self.owned_arrays.append((name, data, gpu))
-    def borrowed_array_expr(self, x):
-        return isinstance(x, (VarExpr, DotExpr, ArrayIndexExpr))
-    def array_contains_array(self, typ):
-        """Whether releasing the outer buffer would require recursive cleanup."""
-        if isinstance(typ, ArrayType): return True
-        if isinstance(typ, StructType):
-            return any(self.array_contains_array(field_type)
-                       for _, field_type in self.b.structs[typ.name])
-        return False
-    def release_temporary_array(self, expr, typ, value):
-        """Drop a non-escaping, flat temporary passed as a call argument.
-
-        Functions retain an array when returning an aliased parameter, so it
-        is safe for the caller to release an argument after the call.  Nested
-        aggregate destruction is not represented by jpl_release yet, hence
-        deliberately leave those aggregates under their existing arena owner.
-        """
-        if (isinstance(expr.type, ArrayType) and
-                not self.borrowed_array_expr(expr) and
-                not self.array_contains_array(expr.type.element_type)):
-            self.emit(f'call void @jpl_release(ptr {self.array_data(typ, value)})')
-            if self.b.gpu_enabled:
-                self.emit(f'call void @jpl_gpu_release(ptr {self.array_data(typ, value)})')
-    def fail_guard(self,cond,message):
-        ok=self.block('ok'); bad=self.block('fail'); self.emit(f'br i1 {cond}, label %{ok}, label %{bad}'); self.lines.append(bad+':'); self.emit(f'call void @fail_assertion(ptr {self.strptr(message)})'); self.emit('unreachable'); self.lines.append(ok+':'); return ok
-    def current_block(self):
-        return next((line[:-1] for line in reversed(self.lines) if line.endswith(':')), 'entry')
-    def expr(self,x):
-        if isinstance(x,IntExpr): return 'i64',str(x.value)
-        if isinstance(x,FloatExpr): return 'double',x.value.hex()
-        if isinstance(x,TrueExpr): return 'i1','true'
-        if isinstance(x,FalseExpr): return 'i1','false'
-        if isinstance(x,VoidExpr): return 'void',None
-        if isinstance(x,VarExpr): return self.val[x.name]
-        if isinstance(x,ArrayLiteralExpr):
-            element_type=self.b.typ(x.type.element_type); count=len(x.elements)
-            bytes=self.allocation_bytes(count, element_type)
-            data=self.tmp(); self.emit(f'{data} = call ptr @jpl_alloc(i64 {bytes})')
-            for index,element in enumerate(x.elements):
-                _,value=self.expr(element); pointer=self.tmp(); self.emit(f'{pointer} = getelementptr {element_type}, ptr {data}, i64 {index}'); self.emit(f'store {element_type} {value}, ptr {pointer}')
-            result_type=self.b.typ(x.type)
-            aggregate=self.tmp(); self.emit(f'{aggregate} = insertvalue {result_type} poison, i64 {count}, 0'); result=self.tmp(); self.emit(f'{result} = insertvalue {result_type} {aggregate}, ptr {data}, 1'); return result_type,result
-        if isinstance(x,StructLiteralExpr):
-            result_type=self.b.typ(x.type); aggregate='poison'
-            for index,field in enumerate(x.fields):
-                field_type,value=self.expr(field); inserted=self.tmp(); self.emit(f'{inserted} = insertvalue {result_type} {aggregate}, {field_type} {value}, {index}'); aggregate=inserted
-            return result_type,aggregate
-        if isinstance(x,DotExpr):
-            struct_type,value=self.expr(x.struct_expr); fields=self.b.structs[x.struct_expr.type.name]; index=next(index for index,(name,_) in enumerate(fields) if name == x.field); result=self.tmp(); field_type=self.b.typ(x.type); self.emit(f'{result} = extractvalue {struct_type} {value}, {index}'); return field_type,result
-        if isinstance(x,UnopExpr):
-            t,v=self.expr(x.operand); r=self.tmp()
-            if x.op=='-': self.emit(f'{r} = {"sub i64 0" if t=="i64" else "fsub double 0.0"}, {v}')
-            else: self.emit(f'{r} = xor i1 {v}, true')
-            return t,r
-        if isinstance(x,BinopExpr):
-            t,a=self.expr(x.left)
-            if x.op in ('&&','||'):
-                left_exit=self.current_block(); right,end=self.block('logicalright'),self.block('logicalend')
-                if x.op == '&&': self.emit(f'br i1 {a}, label %{right}, label %{end}')
-                else: self.emit(f'br i1 {a}, label %{end}, label %{right}')
-                self.lines.append(right+':'); _,b=self.expr(x.right); right_exit=self.current_block(); self.emit(f'br label %{end}')
-                self.lines.append(end+':'); r=self.tmp(); initial='false' if x.op == '&&' else 'true'; self.emit(f'{r} = phi i1 [{initial}, %{left_exit}], [{b}, %{right_exit}]')
-                return 'i1',r
-            _,b=self.expr(x.right); r=self.tmp()
-            if x.op in ('/','%') and t=='i64':
-                c=self.tmp(); self.emit(f'{c} = icmp ne i64 {b}, 0'); self.fail_guard(c,'division by zero')
-            if x.op in '+-*/%':
-                io={'+':'add','-':'sub','*':'mul','/':'sdiv','%':'srem'}; fo={'+':'fadd','-':'fsub','*':'fmul','/':'fdiv','%':'frem'}; self.emit(f'{r} = {(io if t=="i64" else fo)[x.op]} {t} {a}, {b}'); return t,r
-            m={'<':'slt','>':'sgt','<=':'sle','>=':'sge','==':'eq','!=':'ne'}[x.op]
-            if t=='double': self.emit(f'{r} = fcmp { {"slt":"olt", "sgt":"ogt", "sle":"ole", "sge":"oge", "eq":"oeq", "ne":"one"}[m] } double {a}, {b}')
-            else: self.emit(f'{r} = icmp {m} {t} {a}, {b}')
-            return 'i1',r
-        if isinstance(x,IfExpr):
-            _,c=self.expr(x.condition); yes,no,yes_exit,no_exit,end=self.block('then'),self.block('else'),self.block('thenend'),self.block('elseend'),self.block('ifend'); self.emit(f'br i1 {c}, label %{yes}, label %{no}'); self.lines.append(yes+':'); t,a=self.expr(x.then_branch); self.emit(f'br label %{yes_exit}'); self.lines.append(yes_exit+':'); self.emit(f'br label %{end}'); self.lines.append(no+':'); _,d=self.expr(x.else_branch); self.emit(f'br label %{no_exit}'); self.lines.append(no_exit+':'); self.emit(f'br label %{end}'); self.lines.append(end+':')
-            if t == 'void': return t,None
-            r=self.tmp(); self.emit(f'{r} = phi {t} [{a}, %{yes_exit}], [{d}, %{no_exit}]'); return t,r
-        if isinstance(x,ArrayLoopExpr):
-            bounds=[]
-            for binding in x.bindings:
-                _,bound=self.expr(binding.bound); valid=self.tmp(); self.emit(f'{valid} = icmp sgt i64 {bound}, 0'); self.fail_guard(valid,'non-positive loop bound'); bounds.append(bound)
-            count='1'
-            for bound in bounds:
-                product=self.tmp(); self.emit(f'{product} = mul i64 {count}, {bound}'); count=product
-            element_type=self.b.typ(x.body.type); bytes=self.allocation_bytes(count, element_type)
-            gpu = self.b.gpu_enabled and hasattr(x, 'gpu_kernel_id') and len(x.bindings) <= 4 and element_type in ('i64', 'double', '%struct.rgba')
-            if gpu:
-                path,path_length=self.b.kernel_path(x.gpu_kernel_id); path_ptr=self.strptr_placeholder(path, path_length); count32=self.tmp(); self.emit(f'{count32} = trunc i64 {count} to i32'); gpu_data=self.tmp(); input_names=getattr(x, 'gpu_input_names', [])
-                dispatcher = 'i64' if element_type == 'i64' else ('f64' if element_type == 'double' else 'rgba')
-                dimension_array_type=f'[{len(bounds)} x i64]'; dimensions=self.tmp(); self.emit(f'{dimensions} = alloca {dimension_array_type}')
-                for dimension_index,bound in enumerate(bounds):
-                    dimension_slot=self.tmp(); self.emit(f'{dimension_slot} = getelementptr {dimension_array_type}, ptr {dimensions}, i64 0, i64 {dimension_index}'); self.emit(f'store i64 {bound}, ptr {dimension_slot}')
-                if input_names:
-                    inputs=self.tmp(); counts=self.tmp(); input_array_type=f'[{len(input_names)} x ptr]'; count_array_type=f'[{len(input_names)} x i64]'; self.emit(f'{inputs} = alloca {input_array_type}'); self.emit(f'{counts} = alloca {count_array_type}')
-                    for input_index,input_name in enumerate(input_names):
-                        input_type,input_value=self.val[input_name]; input_count=self.tmp(); self.emit(f'{input_count} = extractvalue {input_type} {input_value}, 0'); input_data=self.tmp(); self.emit(f'{input_data} = extractvalue {input_type} {input_value}, {input_type.count("i64")}'); input_slot=self.tmp(); count_slot=self.tmp(); self.emit(f'{input_slot} = getelementptr {input_array_type}, ptr {inputs}, i64 0, i64 {input_index}'); self.emit(f'store ptr {input_data}, ptr {input_slot}'); self.emit(f'{count_slot} = getelementptr {count_array_type}, ptr {counts}, i64 0, i64 {input_index}'); self.emit(f'store i64 {input_count}, ptr {count_slot}')
-                    self.emit(f'{gpu_data} = call ptr @jpl_gpu_dispatch_{dispatcher}_multi_dims_file(ptr {path_ptr}, i32 {count32}, ptr {inputs}, ptr {counts}, i32 {len(input_names)}, ptr {dimensions}, i32 {len(bounds)})')
-                else: self.emit(f'{gpu_data} = call ptr @jpl_gpu_dispatch_{dispatcher}_multi_dims_file(ptr {path_ptr}, i32 {count32}, ptr null, ptr null, i32 0, ptr {dimensions}, i32 {len(bounds)})')
-                launch_ok=self.tmp(); self.emit(f'{launch_ok} = icmp ne ptr {gpu_data}, null'); cpu_start,gpu_done,join=self.block('gpucpu'),self.block('gpudone'),self.block('gpujoin'); self.emit(f'br i1 {launch_ok}, label %{gpu_done}, label %{cpu_start}'); self.lines.append(cpu_start+':'); data=self.tmp(); self.emit(f'{data} = call ptr @jpl_alloc(i64 {bytes})'); start=cpu_start
-            else: data=self.tmp(); self.emit(f'{data} = call ptr @jpl_alloc(i64 {bytes})'); start=next((line[:-1] for line in reversed(self.lines) if line.endswith(':')), 'entry')
-            head,body,back,done=self.block('arrayhead'),self.block('arraybody'),self.block('arrayback'),self.block('arrayend'); next_value=self.tmp(); self.emit(f'br label %{head}'); self.lines.append(head+':'); index=self.tmp(); self.emit(f'{index} = phi i64 [0, %{start}], [{next_value}, %{back}]'); test=self.tmp(); self.emit(f'{test} = icmp slt i64 {index}, {count}'); self.emit(f'br i1 {test}, label %{body}, label %{done}'); self.lines.append(body+':')
-            old={binding.name:self.val.get(binding.name) for binding in x.bindings}; remaining=index
-            for binding,bound in reversed(list(zip(x.bindings,bounds))):
-                variable=self.tmp(); self.emit(f'{variable} = srem i64 {remaining}, {bound}'); self.val[binding.name]=('i64',variable); quotient=self.tmp(); self.emit(f'{quotient} = sdiv i64 {remaining}, {bound}'); remaining=quotient
-            _,value=self.expr(x.body); pointer=self.tmp(); self.emit(f'{pointer} = getelementptr {element_type}, ptr {data}, i64 {index}'); self.emit(f'store {element_type} {value}, ptr {pointer}'); self.emit(f'br label %{back}'); self.lines.append(back+':'); self.emit(f'{next_value} = add i64 {index}, 1'); self.emit(f'br label %{head}'); self.lines.append(done+':')
-            if gpu: self.emit(f'br label %{join}'); self.lines.append(gpu_done+':'); self.emit(f'br label %{join}'); self.lines.append(join+':'); result_data=self.tmp(); self.emit(f'{result_data} = phi ptr [{data}, %{done}], [{gpu_data}, %{gpu_done}]')
-            else: result_data=data
-            for binding in x.bindings:
-                if old[binding.name] is None: del self.val[binding.name]
-                else: self.val[binding.name]=old[binding.name]
-            result_type=self.b.typ(x.type); aggregate='poison'
-            for position,bound in enumerate(bounds):
-                inserted=self.tmp(); self.emit(f'{inserted} = insertvalue {result_type} {aggregate}, i64 {bound}, {position}'); aggregate=inserted
-            result=self.tmp(); self.emit(f'{result} = insertvalue {result_type} {aggregate}, ptr {result_data}, {len(bounds)}'); return result_type,result
-        if isinstance(x,SumLoopExpr):
-            bounds=[]
-            for binding in x.bindings:
-                _,bound=self.expr(binding.bound); valid=self.tmp(); self.emit(f'{valid} = icmp sgt i64 {bound}, 0'); self.fail_guard(valid,'non-positive loop bound'); bounds.append(bound)
-            count='1'
-            for bound in bounds:
-                product=self.tmp(); self.emit(f'{product} = mul i64 {count}, {bound}'); count=product
-            value_type=self.b.typ(x.body.type)
-            gpu = (self.b.gpu_enabled and hasattr(x, 'gpu_kernel_id') and
-                   len(x.bindings) <= 4 and value_type in ('i64', 'double'))
-            if gpu:
-                path,path_length=self.b.kernel_path(x.gpu_kernel_id); path_ptr=self.strptr_placeholder(path, path_length)
-                count32=self.tmp(); self.emit(f'{count32} = trunc i64 {count} to i32')
-                dispatcher='i64' if value_type == 'i64' else 'f64'; input_names=getattr(x, 'gpu_input_names', [])
-                dimension_array_type=f'[{len(bounds)} x i64]'; dimensions=self.tmp(); self.emit(f'{dimensions} = alloca {dimension_array_type}')
-                for dimension_index,bound in enumerate(bounds):
-                    dimension_slot=self.tmp(); self.emit(f'{dimension_slot} = getelementptr {dimension_array_type}, ptr {dimensions}, i64 0, i64 {dimension_index}'); self.emit(f'store i64 {bound}, ptr {dimension_slot}')
-                if input_names:
-                    inputs=self.tmp(); counts=self.tmp(); input_array_type=f'[{len(input_names)} x ptr]'; count_array_type=f'[{len(input_names)} x i64]'; self.emit(f'{inputs} = alloca {input_array_type}'); self.emit(f'{counts} = alloca {count_array_type}')
-                    for input_index,input_name in enumerate(input_names):
-                        input_type,input_value=self.val[input_name]; input_count=self.tmp(); self.emit(f'{input_count} = extractvalue {input_type} {input_value}, 0'); input_data=self.tmp(); self.emit(f'{input_data} = extractvalue {input_type} {input_value}, {input_type.count("i64")}'); input_slot=self.tmp(); count_slot=self.tmp(); self.emit(f'{input_slot} = getelementptr {input_array_type}, ptr {inputs}, i64 0, i64 {input_index}'); self.emit(f'store ptr {input_data}, ptr {input_slot}'); self.emit(f'{count_slot} = getelementptr {count_array_type}, ptr {counts}, i64 0, i64 {input_index}'); self.emit(f'store i64 {input_count}, ptr {count_slot}')
-                    gpu_data=self.tmp(); self.emit(f'{gpu_data} = call ptr @jpl_gpu_dispatch_{dispatcher}_multi_dims_file(ptr {path_ptr}, i32 {count32}, ptr {inputs}, ptr {counts}, i32 {len(input_names)}, ptr {dimensions}, i32 {len(bounds)})')
-                else:
-                    gpu_data=self.tmp(); self.emit(f'{gpu_data} = call ptr @jpl_gpu_dispatch_{dispatcher}_multi_dims_file(ptr {path_ptr}, i32 {count32}, ptr null, ptr null, i32 0, ptr {dimensions}, i32 {len(bounds)})')
-                gpu_ok=self.tmp(); self.emit(f'{gpu_ok} = icmp ne ptr {gpu_data}, null')
-            start=next((line[:-1] for line in reversed(self.lines) if line.endswith(':')), 'entry')
-            zero='0' if value_type == 'i64' else '0.0'
-            head,body,back,done=self.block('sumhead'),self.block('sumbody'),self.block('sumback'),self.block('sumend'); next_index=self.tmp(); next_sum=self.tmp(); self.emit(f'br label %{head}'); self.lines.append(head+':'); index=self.tmp(); total=self.tmp(); self.emit(f'{index} = phi i64 [0, %{start}], [{next_index}, %{back}]'); self.emit(f'{total} = phi {value_type} [{zero}, %{start}], [{next_sum}, %{back}]'); test=self.tmp(); self.emit(f'{test} = icmp slt i64 {index}, {count}'); self.emit(f'br i1 {test}, label %{body}, label %{done}'); self.lines.append(body+':')
-            old={binding.name:self.val.get(binding.name) for binding in x.bindings}; remaining=index
-            if gpu:
-                gpu_value,cpu_value,value_join=self.block('sumgpu'),self.block('sumcpu'),self.block('sumvalue')
-                self.emit(f'br i1 {gpu_ok}, label %{gpu_value}, label %{cpu_value}')
-                self.lines.append(gpu_value+':'); pointer=self.tmp(); self.emit(f'{pointer} = getelementptr {value_type}, ptr {gpu_data}, i64 {index}'); gpu_result=self.tmp(); self.emit(f'{gpu_result} = load {value_type}, ptr {pointer}'); self.emit(f'br label %{value_join}')
-                self.lines.append(cpu_value+':')
-            for binding,bound in reversed(list(zip(x.bindings,bounds))):
-                variable=self.tmp(); self.emit(f'{variable} = srem i64 {remaining}, {bound}'); self.val[binding.name]=('i64',variable); quotient=self.tmp(); self.emit(f'{quotient} = sdiv i64 {remaining}, {bound}'); remaining=quotient
-            _,cpu_result=self.expr(x.body)
-            if gpu:
-                cpu_exit=self.current_block(); self.emit(f'br label %{value_join}'); self.lines.append(value_join+':'); value=self.tmp(); self.emit(f'{value} = phi {value_type} [{gpu_result}, %{gpu_value}], [{cpu_result}, %{cpu_exit}]')
-            else: value=cpu_result
-            self.emit(f'br label %{back}'); self.lines.append(back+':'); self.emit(f'{next_sum} = {"add" if value_type == "i64" else "fadd"} {value_type} {total}, {value}'); self.emit(f'{next_index} = add i64 {index}, 1'); self.emit(f'br label %{head}'); self.lines.append(done+':')
-            if gpu: self.emit(f'call void @jpl_gpu_release(ptr {gpu_data})')
-            for binding in x.bindings:
-                if old[binding.name] is None: del self.val[binding.name]
-                else: self.val[binding.name]=old[binding.name]
-            return value_type,total
-        if isinstance(x,ArrayIndexExpr):
-            t,array=self.expr(x.array_expr); rank=x.array_expr.type.rank; flat='0'
-            for dimension,index_expr in enumerate(x.indices):
-                _,index=self.expr(index_expr); bound=self.tmp(); self.emit(f'{bound} = extractvalue {t} {array}, {dimension}'); nonnegative=self.tmp(); self.emit(f'{nonnegative} = icmp sge i64 {index}, 0'); self.fail_guard(nonnegative,'negative array index'); inside=self.tmp(); self.emit(f'{inside} = icmp slt i64 {index}, {bound}'); self.fail_guard(inside,'index too large')
-                if dimension: multiplier=self.tmp(); self.emit(f'{multiplier} = extractvalue {t} {array}, {dimension}'); scaled=self.tmp(); self.emit(f'{scaled} = mul i64 {flat}, {multiplier}'); flat=self.tmp(); self.emit(f'{flat} = add i64 {scaled}, {index}')
-                else: flat=index
-            data=self.tmp(); self.emit(f'{data} = extractvalue {t} {array}, {rank}'); result_type=self.b.typ(x.type); pointer=self.tmp(); self.emit(f'{pointer} = getelementptr {result_type}, ptr {data}, i64 {flat}'); value=self.tmp(); self.emit(f'{value} = load {result_type}, ptr {pointer}'); return result_type,value
-        if isinstance(x,CallExpr):
-            args=[self.expr(a) for a in x.args]; t=self.b.typ(x.type)
-            call=f'call {t} @{x.function_name}({", ".join(a+" "+v for a,v in args)})'
-            if t == 'void':
-                self.emit(call)
-                for expr, value in zip(x.args, args): self.release_temporary_array(expr, *value)
-                return t,None
-            r=self.tmp(); self.emit(f'{r} = {call}')
-            for expr, value in zip(x.args, args): self.release_temporary_array(expr, *value)
-            return t,r
-        raise LLVMBackendError(f'unsupported CPU expression: {type(x).__name__}')
-    def stmt(self,x):
-        if isinstance(x, StructCmd):
-            # Struct declarations are collected before function lowering and
-            # become LLVM type declarations; they have no runtime effect.
-            return
-        if isinstance(x, ReadCmd):
-            filename=self.strptr(x.filename.strip('"')); result_type='{i64, i64, ptr}'
-            result_ptr=self.tmp(); self.emit(f'{result_ptr} = alloca {result_type}')
-            height_ptr=self.tmp(); width_ptr=self.tmp(); data_ptr=self.tmp()
-            self.emit(f'{height_ptr} = getelementptr {result_type}, ptr {result_ptr}, i64 0, i32 0')
-            self.emit(f'{width_ptr} = getelementptr {result_type}, ptr {result_ptr}, i64 0, i32 1')
-            self.emit(f'{data_ptr} = getelementptr {result_type}, ptr {result_ptr}, i64 0, i32 2')
-            self.emit(f'call void @read_image_parts(ptr {height_ptr}, ptr {width_ptr}, ptr {data_ptr}, ptr {filename})')
-            value=self.tmp(); self.emit(f'{value} = load {result_type}, ptr {result_ptr}'); self.val[x.argument.name]=(result_type,value)
-            # Image storage is allocated by jpl_alloc, so it participates in
-            # ordinary JPL ownership and is released at function exit.
-            self.bind_owned_array(x.argument.name, result_type, value, False)
-            if isinstance(x.argument, ArrayLValue):
-                for index,name in enumerate(x.argument.dims):
-                    dimension=self.tmp(); self.emit(f'{dimension} = extractvalue {{i64, i64, ptr}} {value}, {index}'); self.val[name]=('i64',dimension)
-            return
-        if isinstance(x, WriteCmd):
-            typ,value=self.expr(x.expr); filename=self.strptr(x.filename.strip('"'))
-            height=self.tmp(); width=self.tmp(); data=self.tmp()
-            self.emit(f'{height} = extractvalue {typ} {value}, 0')
-            self.emit(f'{width} = extractvalue {typ} {value}, 1')
-            self.emit(f'{data} = extractvalue {typ} {value}, 2')
-            # Avoid a target-specific C aggregate-by-value ABI boundary.
-            self.emit(f'call void @write_image_parts(i64 {height}, i64 {width}, ptr {data}, ptr {filename})')
-            return
-        if isinstance(x, TimeCmd):
-            before=self.tmp(); self.emit(f'{before} = call double @get_time()'); self.stmt(x.command); after=self.tmp(); self.emit(f'{after} = call double @get_time()'); elapsed=self.tmp(); self.emit(f'{elapsed} = fsub double {after}, {before}'); self.emit(f'call void @print_time(double {elapsed})'); return
-        if isinstance(x,(LetCmd,LetStmt)):
-            value=self.expr(x.expr); self.val[x.lvalue.name]=value
-            if isinstance(x.expr.type, ArrayType):
-                gpu_result = (self.b.gpu_enabled and isinstance(x.expr, ArrayLoopExpr)
-                              and hasattr(x.expr, 'gpu_kernel_id'))
-                self.bind_owned_array(x.lvalue.name, value[0], value[1],
-                                      self.borrowed_array_expr(x.expr), gpu_result)
-            if isinstance(x.lvalue, ArrayLValue):
-                for index,name in enumerate(x.lvalue.dims):
-                    dimension=self.tmp(); self.emit(f'{dimension} = extractvalue {value[0]} {value[1]}, {index}'); self.val[name]=('i64',dimension)
-            return
-        if isinstance(x,(AssertCmd,AssertStmt)):
-            _,v=self.expr(x.expr); self.fail_guard(v,x.message.strip('"')); return
-        if isinstance(x,ShowCmd):
-            t,v=self.expr(x.expr)
-            if t == 'void': self.emit(f'call void @show(ptr {self.strptr(self.b.showtyp(x.expr.type))}, ptr null)'); return
-            p=self.tmp(); self.emit(f'{p} = alloca {t}'); self.emit(f'store {t} {v}, ptr {p}'); self.emit(f'call void @show(ptr {self.strptr(self.b.showtyp(x.expr.type))}, ptr {p})'); return
-        if isinstance(x,PrintCmd): self.emit(f'call void @print(ptr {self.strptr(x.message.strip(chr(34)))})'); return
-        if isinstance(x,ReturnStmt):
-            t,v=self.expr(x.expr)
-            if t == 'void': self.release_owned_arrays(); self.emit('ret void')
-            elif isinstance(x.expr.type, ArrayType):
-                data=self.array_data(t, v)
-                returned_name=x.expr.name if isinstance(x.expr, VarExpr) else None
-                owns_binding=any(name == returned_name for name,_,_ in self.owned_arrays)
-                if not owns_binding: self.emit(f'call void @jpl_retain(ptr {data})')
-                self.release_owned_arrays(except_name=returned_name if owns_binding else None)
-                self.emit(f'ret {t} {v}')
-            else: self.release_owned_arrays(); self.emit(f'ret {t} {v}')
-            self.returned=True; return
-        raise LLVMBackendError(f'unsupported CPU command: {type(x).__name__}')
-    def render(self): return '\n'.join([self.head+' {']+self.lines+['}'])

@@ -51,3 +51,5 @@ grader
 /examples/sepia
 /examples/subtract
 spec.md
+/.venv/
+/venv/

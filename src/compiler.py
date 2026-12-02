@@ -3,14 +3,13 @@ import gc
 import subprocess
 import os
 import platform
-import shutil
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from source_file import SourceFile
 from lexer import Lexer
 from parser import Parser
 from typechecker import TypeChecker
 from spirv_gpu import emit_gpu_artifacts
-from llvm_backend import LLVMBackend, LLVMBackendError
 
 # Default recursion limit is 1000 and we can
 # pretty easily go past that on accident.
@@ -33,21 +32,6 @@ def native_target():
     if system == "Windows":
         return "x86_64-pc-windows-msvc", []
     raise RuntimeError(f"unsupported host platform: {system}")
-
-def llvm_tool(name):
-    """Find an LLVM program without making Homebrew part of the ABI."""
-    environment_name = name.upper().replace("-", "_")
-    configured = os.environ.get(environment_name)
-    if configured:
-        return configured
-    found = shutil.which(name)
-    if found:
-        return found
-    # Homebrew is a convenience fallback for this development machine only.
-    homebrew = Path("/opt/homebrew/opt/llvm/bin") / name
-    if homebrew.exists():
-        return str(homebrew)
-    raise FileNotFoundError(f"cannot find {name}; add LLVM's bin directory to PATH")
 
 def runtime_library():
     """Return an up-to-date native runtime archive.
@@ -167,47 +151,37 @@ def main():
             return
 
     if "-c" in flags:
+        try:
+            from llvm_backend import LLVMBackend, LLVMBackendError, emit_native
+        except ModuleNotFoundError as error:
+            if error.name != "llvmlite":
+                raise
+            print("Compilation failed: install the LLVM bindings with "
+                  "python -m pip install -r requirements.txt", flush=True)
+            return 1
         source_path = Path(files[0])
         try:
             target_triple, linker_target = native_target()
             gpu_directory = str(source_path.with_suffix("").with_name(source_path.stem + ".gpu")) if "-g" in flags else None
-            llvm_ir = LLVMBackend(target_triple, gpu_enabled="-g" in flags,
-                                  gpu_directory=gpu_directory).program(checked_ast)
-            llvm_as = llvm_tool("llvm-as")
-            llc = llvm_tool("llc")
+            module = LLVMBackend(target_triple, gpu_enabled="-g" in flags,
+                                 gpu_directory=gpu_directory).program(checked_ast)
         except (LLVMBackendError, FileNotFoundError, RuntimeError) as error:
             print(f"Compilation failed: {error}", flush=True)
-            return
-        ir_path = source_path.with_suffix(".ll")
-        bitcode_path = source_path.with_suffix(".bc")
-        object_path = source_path.with_suffix(".o")
+            return 1
         executable_path = source_path.with_suffix("")
-        ir_path.write_text(llvm_ir, encoding="utf-8")
         clang = os.environ.get("CC", "clang")
-        command = [llvm_as, str(ir_path), "-o", str(bitcode_path)]
-        # The LLVM IR is deliberately straightforward and benefits greatly
-        # from LLVM's inlining, scalar-replacement, and loop optimizations.
-        # Keep debug artifacts controlled by -k, but make normal executables
-        # production-quality rather than llc's unoptimized default.
-        lower = [llc, f"-mtriple={target_triple}", "-O3"]
-        # Modern Linux distributions link executables as PIE by default.  The
-        # LLVM object and the static runtime must therefore be PIC as well.
-        if platform.system() == "Linux":
-            lower.append("-relocation-model=pic")
-        lower.extend(["-filetype=obj", str(bitcode_path), "-o", str(object_path)])
         try:
             runtime_archive = runtime_library()
         except (OSError, subprocess.CalledProcessError, FileNotFoundError) as error:
             print(f"Compilation failed: could not prepare runtime: {error}", flush=True)
-            return
+            return 1
         runtime_link_libraries = ["-lz", "-lm"]
         if platform.system() == "Linux":
             # Unlike the macOS Makefile archive, the CMake runtime archive
             # keeps libpng external and relies on the system development
             # package installed by setup.
             runtime_link_libraries.insert(0, "-lpng")
-        link = [clang, *linker_target, str(object_path), runtime_archive,
-                *runtime_link_libraries, "-o", str(executable_path)]
+        gpu_link = []
         if "-g" in flags:
             gpu_cmake = ["cmake", "-S", ".", "-B", "build", "-DJPL_BUILD_GPU=ON"]
             if platform.system() == "Darwin":
@@ -227,19 +201,19 @@ def main():
                 gpu_link = [str(stub_runtime)]
             else:
                 raise FileNotFoundError("could not build a JPL GPU dispatcher")
-            # Static archives must follow the LLVM object that references
-            # their dispatcher symbols.
-            link[-2:-2] = gpu_link
         try:
-            subprocess.run(command, check=True)
-            subprocess.run(lower, check=True)
-            subprocess.run(link, check=True)
-        except (OSError, subprocess.CalledProcessError):
-            print("Compilation failed: C compiler/linker invocation failed", flush=True)
-            return
-        if "-k" not in flags:
-            for temporary_path in (ir_path, bitcode_path, object_path):
-                temporary_path.unlink(missing_ok=True)
+            with TemporaryDirectory(prefix="jpl-") as scratch:
+                keep = "-k" in flags
+                object_path = source_path.with_suffix(".o") if keep else Path(scratch) / "program.o"
+                emit_native(module, object_path,
+                            source_path.with_suffix(".ll") if keep else None,
+                            source_path.with_suffix(".bc") if keep else None)
+                link = [clang, *linker_target, str(object_path), runtime_archive,
+                        *gpu_link, *runtime_link_libraries, "-o", str(executable_path)]
+                subprocess.run(link, check=True)
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+            print(f"Compilation failed: {error}", flush=True)
+            return 1
         print(f"Compilation succeeded: {executable_path}", flush=True)
         return
 
@@ -249,4 +223,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

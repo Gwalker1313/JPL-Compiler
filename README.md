@@ -11,8 +11,8 @@ and an optional Vulkan compute runtime. Install the following before building.
 
 | Component | macOS | Linux / WSL | Windows (native) |
 | --- | --- | --- | --- |
-| Python | Python 3.12+ | Python 3.12+ | Python 3.12+ |
-| LLVM tools | LLVM with `clang`, `llvm-as`, `llc` | LLVM with `clang`, `llvm-as`, `llc` | LLVM package with `clang`, `llvm-as`, `llc` on `PATH` |
+| Python | Python 3.12–3.14 and `requirements.txt` | Python 3.12–3.14 and `requirements.txt` | Python 3.12–3.14 and `requirements.txt` |
+| Linker driver | `clang` (Xcode or LLVM) | `clang` | `clang` on `PATH` |
 | Build tools | Xcode Command Line Tools, CMake, GNU Make | CMake, Make/Ninja, C compiler | CMake, Visual Studio Build Tools or LLVM toolchain |
 | Image runtime | libpng headers/library | libpng development package | libpng development package/build |
 | GPU support (optional) | LunarG Vulkan SDK with Vulkan-on-Metal | Vulkan SDK/loader and a driver | LunarG Vulkan SDK and vendor Vulkan driver |
@@ -21,7 +21,7 @@ On macOS with Homebrew, a typical CPU/GPU development installation is:
 
 ```sh
 xcode-select --install
-brew install python llvm cmake make libpng
+brew install python@3.14 cmake make libpng
 ```
 
 Install the macOS Vulkan SDK separately from LunarG when GPU offload is wanted.
@@ -31,7 +31,7 @@ currently supported integer GPU subset.
 On Ubuntu/Debian Linux or WSL, install the CPU prerequisites with:
 
 ```sh
-sudo apt install python3 cmake make clang llvm libpng-dev
+sudo apt install python3 python3-venv cmake make clang libpng-dev
 ```
 
 For Vulkan GPU offload, also install the development package and diagnostic
@@ -55,8 +55,8 @@ available.
 
 ## Setup and use
 
-Clone with submodules and run one setup command after installing the
-prerequisites:
+Clone the project and run setup. Setup selects Python 3.12–3.14, creates
+`venv/`, and installs the Python requirements from prebuilt wheels.
 
 ```sh
 git clone --recurse-submodules <repository-url>
@@ -64,13 +64,7 @@ cd JPL-Compiler
 make setup
 ```
 
-`make setup` also initializes the submodule, so a plain clone works as well:
-
-```sh
-git clone <repository-url>
-cd JPL-Compiler
-make setup
-```
+`make setup` also initializes the submodule when starting from a plain clone.
 
 The Unix setup wrapper verifies the required tools, initializes and patches the
 runtime submodule, configures CMake, builds the runtime, and checks the Python
@@ -79,6 +73,12 @@ compiler modules. On Windows PowerShell use:
 ```powershell
 .\scripts\setup.ps1
 ```
+
+On Unix, run `make run FLAGS=-c TEST=path/to/program.jpl` to compile using
+the project environment. For the direct commands below, first run
+`. venv/bin/activate` in your current shell. `make activate` prints that command.
+In PowerShell, use `.\venv\Scripts\Activate.ps1` or invoke
+`.\venv\Scripts\python.exe` directly.
 
 Compile and run a JPL program on the CPU:
 
@@ -104,9 +104,9 @@ source file is required; options may appear before or after it.
 | `-l` | Lex only. Prints tokens and stops before parsing. |
 | `-p` | Parse only. Prints the AST and stops before type checking. |
 | `-t` | Type-check only. Prints the checked AST and stops before code generation. |
-| `-c` | Generate LLVM IR, assemble/lower/link native code, and write the executable beside the source. |
+| `-c` | Build and verify LLVM IR, emit a native object, and link the executable beside the source. |
 | `-g` | Generate `<program>.gpu/manifest.json` and eligible Vulkan SPIR-V modules. With `-c`, link runtime GPU selection into the executable. |
-| `-k` | Keep compiler intermediates: `<program>.ll`, `<program>.bc`, and `<program>.o`. It is useful with `-c`; they are removed by default. |
+| `-k` | Keep LLVM IR, bitcode, and object files beside the source (`<program>.ll`, `<program>.bc`, and `<program>.o`). |
 
 Useful combinations:
 
@@ -133,7 +133,6 @@ stops at that phase rather than continuing to `-c` or `-g`.
 | --- | --- |
 | `JPLGPUDEBUG=1` | Print selected-device, dispatch, cache, and CPU-fallback diagnostics at runtime. |
 | `JPLRTDEBUG=1` | Print selected C runtime diagnostics, including allocations and runtime entry. |
-| `LLVM_AS`, `LLC` | Override the paths to `llvm-as` and `llc`. |
 | `CC` | Override the native linker/compiler driver; defaults to `clang`. |
 | `VK_DRIVER_FILES` | Select a Vulkan ICD for one process; useful for testing a local Mesa/Dozen build under WSL. |
 | `MESA_D3D12_DEFAULT_ADAPTER_NAME` | Select a D3D12 adapter by name under Mesa/WSL, for example `AMD` or `NVIDIA`. |
@@ -149,8 +148,10 @@ JPLGPUDEBUG=1 \
 
 ## Current capability
 
-`-c` uses direct LLVM IR lowering (`llvm-as` → `llc` → `clang`) and links the
-JPL C runtime. The CPU backend supports the JPL scalar types, functions and
+`-c` builds typed LLVM IR with `llvmlite.ir`, verifies it and emits native
+objects with `llvmlite.binding`, then links the JPL C runtime using `clang`.
+The bindings supply LLVM, so setup only needs a separate linker driver.
+The CPU backend supports the JPL scalar types, functions and
 conditionals, checked integer division/modulo, arrays and multidimensional
 array/sum loops, structs, images, `show`, `print`, `time`, assertions, and
 the runtime image operations. CPU code is the semantic authority for every

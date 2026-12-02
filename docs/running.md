@@ -1,15 +1,14 @@
 # Running JPL programs locally
 
-After cloning, initialize the compiler and its pinned runtime submodule once:
+After cloning, create the project Python environment and build the runtime:
 
 ```text
 make setup
+. venv/bin/activate
 ```
 
-The setup command initializes `runtime/` from the configured upstream
-submodule and applies the repository-tracked portability patch. Do not commit
-the resulting local modifications inside `runtime/`; the patch in
-`patches/runtime-portability.patch` is the source of truth for this project.
+Setup installs the LLVM bindings in `venv/` and initializes `runtime/` from the upstream
+submodule and applies the repository-tracked patches in `patches/`.
 
 Compile and link a supported JPL program:
 
@@ -18,11 +17,10 @@ python3 src/compiler.py -c examples/subtract.jpl
 arch -x86_64 examples/subtract
 ```
 
-`-c` leaves only the executable beside the source. It generates LLVM IR,
-bitcode, and an x86-64 Mach-O object temporarily, then links the object with
-`runtime/runtime.a`, zlib, and libm. Add `-k` to retain those intermediate
-`.ll`, `.bc`, and `.o` files for inspection. The compiler finds `llvm-as` and
-`llc` on `PATH` (or via `LLVM_AS` / `LLC`); Homebrew is only a macOS fallback.
+`-c` builds and verifies LLVM IR in memory, emits a temporary native object,
+and links it with the platform runtime. Add `-k` to save `.ll`, `.bc`, and
+`.o` files beside the source for inspection. The LLVM bindings handle object
+emission, and `clang` handles linking.
 Use `CC=/path/to/clang` if `clang` is not on `PATH`.
 
 The CPU lowering supports scalar `int`, `float`, and `bool` programs,

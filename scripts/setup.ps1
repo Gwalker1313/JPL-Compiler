@@ -2,14 +2,43 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $repoRoot
 
-foreach ($tool in @('python', 'cmake', 'clang', 'llvm-as', 'llc')) {
+foreach ($tool in @('cmake', 'clang', 'git')) {
   if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
     throw "Missing required tool: $tool"
   }
 }
-if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-  throw 'Missing required tool: git'
+$checkVersion = 'import sys; sys.exit(not ((3, 12) <= sys.version_info[:2] <= (3, 14)))'
+$venvPython = Join-Path $repoRoot 'venv\Scripts\python.exe'
+if (-not (Test-Path venv)) {
+  $created = $false
+  if (Get-Command python -ErrorAction SilentlyContinue) {
+    & python -c $checkVersion
+    if ($LASTEXITCODE -eq 0) {
+      & python -m venv venv
+      if ($LASTEXITCODE -ne 0) { throw 'Failed to create venv' }
+      $created = $true
+    }
+  }
+  if (-not $created -and (Get-Command py -ErrorAction SilentlyContinue)) {
+    foreach ($version in @('-3.14', '-3.13', '-3.12')) {
+      & py $version -c $checkVersion 2>$null
+      if ($LASTEXITCODE -eq 0) {
+        & py $version -m venv venv
+        if ($LASTEXITCODE -ne 0) { throw 'Failed to create venv' }
+        $created = $true
+        break
+      }
+    }
+  }
+  if (-not $created) { throw 'Setup requires Python 3.12–3.14' }
 }
+if (-not (Test-Path $venvPython -PathType Leaf)) { throw 'Move the unusable venv aside and rerun setup' }
+& $venvPython -c $checkVersion
+if ($LASTEXITCODE -ne 0) {
+  throw 'The existing venv uses an unsupported Python. Move it aside and rerun setup.'
+}
+& $venvPython -m pip install --only-binary=:all: -r requirements.txt
+if ($LASTEXITCODE -ne 0) { throw 'Failed to install Python requirements' }
 & git submodule update --init --recursive
 if ($LASTEXITCODE -ne 0) { throw 'Failed to initialize runtime submodule' }
 $runtimePatch = Join-Path $repoRoot 'patches\runtime-portability.patch'
@@ -72,11 +101,12 @@ if (-not $scalarAbiRuntimePresent) {
 }
 cmake -S . -B build -DJPL_BUILD_GPU=ON
 cmake --build build --config Release
-python -m py_compile src/compiler.py src/llvm_backend.py src/spirv_gpu.py
+& $venvPython -m py_compile src/compiler.py src/llvm_backend.py src/spirv_gpu.py
+if ($LASTEXITCODE -ne 0) { throw 'Failed to check Python compiler modules' }
 $gpuRuntime = (Select-String -Path (Join-Path $repoRoot 'build\CMakeCache.txt') -SimpleMatch 'JPL_GPU_RUNTIME_KIND:INTERNAL=' | Select-Object -First 1).Line.Split('=')[-1]
 if ($gpuRuntime -eq 'vulkan') {
   Write-Host 'GPU setup: Vulkan dispatcher built. Run vulkaninfo --summary to verify a hardware device.'
 } else {
   Write-Host 'GPU setup: CPU fallback stub built (no Vulkan development package detected).'
 }
-Write-Host 'Setup complete. Use: python src/compiler.py -c program.jpl'
+Write-Host 'Setup complete. Use: .\venv\Scripts\python.exe src/compiler.py -c program.jpl'
