@@ -74,30 +74,61 @@ compiler modules. On Windows PowerShell use:
 .\scripts\setup.ps1
 ```
 
-On Unix, run `make run FLAGS=-c TEST=path/to/program.jpl` to compile using
-the project environment. For the direct commands below, first run
+Run the following commands from the repository root. On macOS, Linux, and
+WSL, use `venv/bin/python` directly or let `make run` select it.
+Activation is optional. To use `python` as shorthand, run
 `. venv/bin/activate` in your current shell. `make activate` prints that command.
-In PowerShell, use `.\venv\Scripts\Activate.ps1` or invoke
-`.\venv\Scripts\python.exe` directly.
 
 Compile and run a JPL program on the CPU:
 
 ```sh
-python3 src/compiler.py -c path/to/program.jpl
-arch -x86_64 path/to/program       # macOS current runtime target
+venv/bin/python src/compiler.py -c path/to/program.jpl
+./path/to/program
+```
+
+The equivalent Make command compiles the program. Run the resulting executable separately.
+
+```sh
+make run FLAGS=-c TEST=path/to/program.jpl
+```
+
+On native Windows, invoke the project interpreter from PowerShell:
+
+```powershell
+.\venv\Scripts\python.exe src/compiler.py -c path/to/program.jpl
 ```
 
 Build both CPU fallback and GPU artifacts:
 
 ```sh
-python3 src/compiler.py -c -g tests/array_loop.jpl
-JPLGPUDEBUG=1 arch -x86_64 tests/array_loop
+venv/bin/python src/compiler.py -c -g tests/array_loop.jpl
+JPLGPUDEBUG=1 ./tests/array_loop
 ```
+
+### Optional macOS workflow without a virtual environment
+
+For a checkout whose runtime has already been set up, you can invoke the
+compiler with Homebrew Python 3.14 and install the Python requirements into
+a user-owned directory. Homebrew LLVM is useful for general LLVM development.
+JPL's `llvmlite` Python wheel supplies the LLVM libraries used by the compiler.
+
+```sh
+brew install python@3.14
+python3.14 -m pip install --only-binary=:all: \
+  --target "$HOME/.local/lib/jpl-python314" -r requirements.txt
+PYTHONPATH="$HOME/.local/lib/jpl-python314" \
+  python3.14 src/compiler.py -c examples/blur.jpl
+(cd examples && ./blur)
+```
+
+This invocation uses Python 3.14 explicitly. `make setup` and `make run`
+still use the project's `venv/`.
 
 ## Compiler options
 
-Invoke the compiler as `python3 src/compiler.py [options] program.jpl`. The
-source file is required; options may appear before or after it.
+On Unix, invoke the compiler as `venv/bin/python src/compiler.py [options] program.jpl`.
+Use `.\venv\Scripts\python.exe` as the interpreter on native Windows.
+A source file is required. Options may appear before or after it.
 
 | Option | Result |
 | --- | --- |
@@ -112,16 +143,16 @@ Useful combinations:
 
 ```sh
 # Native CPU executable only.
-python3 src/compiler.py -c program.jpl
+venv/bin/python src/compiler.py -c program.jpl
 
 # SPIR-V manifest/modules only; no native executable.
-python3 src/compiler.py -g program.jpl
+venv/bin/python src/compiler.py -g program.jpl
 
 # Native executable with automatic Vulkan dispatch and CPU fallback.
-python3 src/compiler.py -c -g program.jpl
+venv/bin/python src/compiler.py -c -g program.jpl
 
 # Preserve LLVM intermediates for inspection.
-python3 src/compiler.py -c -g -k program.jpl
+venv/bin/python src/compiler.py -c -g -k program.jpl
 ```
 
 `-l`, `-p`, and `-t` are inspection endpoints: if supplied, the compiler
@@ -194,7 +225,7 @@ vulkaninfo --summary
 Compile, validate, and run an eligible program:
 
 ```sh
-python3 src/compiler.py -c -g tests/array_loop.jpl
+venv/bin/python src/compiler.py -c -g tests/array_loop.jpl
 spirv-val tests/array_loop.gpu/jpl_kernel_0.spv
 JPLGPUDEBUG=1 arch -x86_64 tests/array_loop   # macOS runtime target
 ```
@@ -206,7 +237,7 @@ run the executable directly (without `arch -x86_64`).
 For a performance-oriented chained-map example:
 
 ```sh
-python3 src/compiler.py -c -g gpu_benchmark.jpl
+venv/bin/python src/compiler.py -c -g gpu_benchmark.jpl
 JPLGPUDEBUG=1 ./gpu_benchmark
 ```
 
