@@ -1,0 +1,48 @@
+diff --git a/runtime.c b/runtime.c
+--- a/runtime.c
++++ b/runtime.c
+@@ -134,5 +134,5 @@ struct actual_args {
+ };
+ 
+-void jpl_main(struct actual_args);
++void jpl_main(int64_t argnum, int64_t *argdata);
+ 
+ int main(int argc, char **argv) {
+@@ -148,2 +148,1 @@ int main(int argc, char **argv) {
+-  struct actual_args args = { argnum, argdata, 0, 0, 0 };
+   if (getenv("JPLRTDEBUG")) {
+@@ -154,5 +153,5 @@ int main(int argc, char **argv) {
+     }
+     printf("]})\n");
+   }
+-  jpl_main(args);
++  jpl_main(argnum, argdata);
+   free(argdata);
+@@ -556,9 +555,19 @@ _a2_rgba read_image(char *filename) {
+   if (getenv("JPLRTDEBUG")) {
+     printf("[debug] read_image(\"%s\")\n", filename);
+   }
+   _a2_rgba out;
+-  _readPNG(&out.d0, &out.d1, (double**)&out.data, filename);
++  read_image_parts(&out.d0, &out.d1, &out.data, filename);
+   return out;
+ }
++
++/* Scalar/pointer ABI used by LLVM lowering.  read_image remains as a
++   compatibility wrapper for code that uses the historical runtime ABI. */
++void read_image_parts(int64_t *height, int64_t *width, rgba **data,
++                      char *filename) {
++  if (getenv("JPLRTDEBUG")) {
++    printf("[debug] read_image_parts(\"%s\")\n", filename);
++  }
++  _readPNG(height, width, (double**)data, filename);
++}
+ 
+ _a2_rgba _read_image(char *filename) {
+diff --git a/runtime.h b/runtime.h
+--- a/runtime.h
++++ b/runtime.h
+@@ -36,2 +36,3 @@ void print_time(double);
+ _a2_rgba read_image(char*);
++void read_image_parts(int64_t *, int64_t *, rgba **, char *);
+ void write_image(_a2_rgba, char*);

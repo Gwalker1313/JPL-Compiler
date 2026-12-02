@@ -1,0 +1,46 @@
+diff --git a/pngstuff.c b/pngstuff.c
+--- a/pngstuff.c
++++ b/pngstuff.c
+@@ -182,6 +182,9 @@ void _readPNG(int64_t *_H, int64_t *_W, double **_data, const char *fn) {
+   int alpha;
+   read_png_file(fn, &W, &H, &row_pointers, &alpha);
+ 
+-  struct jpl_pixel *data = malloc(sizeof(struct jpl_pixel) * W * H);
++  /* Returned image data is a JPL array buffer, not a private libpng buffer:
++     this gives read-image values the same lifetime rules as compiler-created
++     arrays. */
++  struct jpl_pixel *data = jpl_alloc((int64_t)(sizeof(struct jpl_pixel) * W * H));
+ 
+   int pixel_size;
+diff --git a/runtime.c b/runtime.c
+--- a/runtime.c
++++ b/runtime.c
+@@ -455,4 +455,15 @@ void write_image(_a2_rgba input, char *filename) {
+   _writePNG(input.d0, input.d1, (double*)input.data, filename);
+ }
+ 
++/* LLVM lowering uses this scalar ABI entry point.  It is equivalent to
++   write_image, but avoids platform-specific rules for passing a 24-byte array
++   descriptor by value across the generated-code/C-runtime boundary. */
++void write_image_parts(int64_t height, int64_t width, rgba *data, char *filename) {
++  if (getenv("JPLRTDEBUG")) {
++    printf("[debug] write_image_parts({%lld, %lld, %p}, \"%s\")\n",
++           height, width, (void*)data, filename);
++  }
++  _writePNG(height, width, (double*)data, filename);
++}
++
+ void _write_image(_a2_rgba input, char *filename) {
+   write_image(input, filename);
+ }
+diff --git a/runtime.h b/runtime.h
+--- a/runtime.h
++++ b/runtime.h
+@@ -34,5 +34,6 @@ void print_time(double);
+ 
+ _a2_rgba read_image(char*);
+ void write_image(_a2_rgba, char*);
++void write_image_parts(int64_t, int64_t, rgba *, char *);
+ 
+ int64_t to_int(double);
+ double to_float(int64_t);

@@ -34,6 +34,14 @@ if ! grep -Fq 'void jpl_retain(void *mem)' runtime/runtime.c; then
   git -C runtime apply --check "$repo_root/patches/runtime-reference-count.patch"
   git -C runtime apply "$repo_root/patches/runtime-reference-count.patch"
 fi
+if ! grep -Fq 'void write_image_parts(int64_t height' runtime/runtime.c; then
+  git -C runtime apply --check "$repo_root/patches/runtime-image-write-abi.patch"
+  git -C runtime apply "$repo_root/patches/runtime-image-write-abi.patch"
+fi
+if ! grep -Fq 'void read_image_parts(int64_t *height' runtime/runtime.c; then
+  git -C runtime apply --check "$repo_root/patches/runtime-scalar-abi.patch"
+  git -C runtime apply "$repo_root/patches/runtime-scalar-abi.patch"
+fi
 
 cmake_args='-DJPL_BUILD_GPU=ON'
 if [ "$(uname -s)" = Darwin ]; then

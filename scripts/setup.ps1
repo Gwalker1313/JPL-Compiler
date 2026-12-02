@@ -54,6 +54,22 @@ if (-not $referenceRuntimePresent) {
   & git -C runtime apply $runtimeReferencePatch
   if ($LASTEXITCODE -ne 0) { throw 'Failed to apply runtime reference-count patch' }
 }
+$runtimeImageAbiPatch = Join-Path $repoRoot 'patches\runtime-image-write-abi.patch'
+$imageAbiRuntimePresent = Select-String -Path (Join-Path $repoRoot 'runtime\runtime.c') -SimpleMatch 'void write_image_parts(int64_t height' -Quiet
+if (-not $imageAbiRuntimePresent) {
+  & git -C runtime apply --check $runtimeImageAbiPatch
+  if ($LASTEXITCODE -ne 0) { throw 'Runtime image-write ABI patch no longer applies' }
+  & git -C runtime apply $runtimeImageAbiPatch
+  if ($LASTEXITCODE -ne 0) { throw 'Failed to apply runtime image-write ABI patch' }
+}
+$runtimeScalarAbiPatch = Join-Path $repoRoot 'patches\runtime-scalar-abi.patch'
+$scalarAbiRuntimePresent = Select-String -Path (Join-Path $repoRoot 'runtime\runtime.c') -SimpleMatch 'void read_image_parts(int64_t *height' -Quiet
+if (-not $scalarAbiRuntimePresent) {
+  & git -C runtime apply --check $runtimeScalarAbiPatch
+  if ($LASTEXITCODE -ne 0) { throw 'Runtime scalar ABI patch no longer applies' }
+  & git -C runtime apply $runtimeScalarAbiPatch
+  if ($LASTEXITCODE -ne 0) { throw 'Failed to apply runtime scalar ABI patch' }
+}
 cmake -S . -B build -DJPL_BUILD_GPU=ON
 cmake --build build --config Release
 python -m py_compile src/compiler.py src/llvm_backend.py src/spirv_gpu.py

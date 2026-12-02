@@ -43,12 +43,8 @@ class LLVMBackend:
         self.function('jpl_main_impl',[],None,[x for x in program.commands
                                                 if not isinstance(x,(FnCmd,StructCmd))], True)
         shutdown = '  call void @jpl_gpu_shutdown()\n' if self.gpu_enabled else ''
-        self.functions.append('''define void @jpl_main(ptr byval({i64, ptr, i64, i64, i64}) align 8 %actual) {
+        self.functions.append('''define void @jpl_main(i64 %count, ptr %data) {
 entry:
-  %count_ptr = getelementptr {i64, ptr, i64, i64, i64}, ptr %actual, i64 0, i32 0
-  %count = load i64, ptr %count_ptr
-  %data_ptr = getelementptr {i64, ptr, i64, i64, i64}, ptr %actual, i64 0, i32 1
-  %data = load ptr, ptr %data_ptr
   %part = insertvalue {i64, ptr} poison, i64 %count, 0
   %compact = insertvalue {i64, ptr} %part, ptr %data, 1
   call void @jpl_main_impl({i64, ptr} %compact)
@@ -70,7 +66,7 @@ entry:
                            'declare void @jpl_gpu_release(ptr)',
                            'declare void @jpl_gpu_shutdown()']
                           if self.gpu_enabled else [])
-        pre=[f'target triple = "{self.target_triple}"',*structs,'declare void @fail_assertion(ptr)','declare ptr @jpl_alloc(i64)','declare void @jpl_retain(ptr)','declare void @jpl_release(ptr)',*gpu_declarations,'declare void @show(ptr, ptr)','declare void @print(ptr)','declare double @get_time()','declare void @print_time(double)','declare void @read_image(ptr sret({i64, i64, ptr}) align 8, ptr)','declare void @write_image_parts(i64, i64, ptr, ptr)',*(f'declare double @{name}(double)' for name in math),'declare double @pow(double, double)','declare double @atan2(double, double)','declare i64 @to_int(double)','declare double @to_float(i64)','']
+        pre=[f'target triple = "{self.target_triple}"',*structs,'declare void @fail_assertion(ptr)','declare ptr @jpl_alloc(i64)','declare void @jpl_retain(ptr)','declare void @jpl_release(ptr)',*gpu_declarations,'declare void @show(ptr, ptr)','declare void @print(ptr)','declare double @get_time()','declare void @print_time(double)','declare void @read_image_parts(ptr, ptr, ptr, ptr)','declare void @write_image_parts(i64, i64, ptr, ptr)',*(f'declare double @{name}(double)' for name in math),'declare double @pow(double, double)','declare double @atan2(double, double)','declare i64 @to_int(double)','declare double @to_float(i64)','']
         return '\n'.join(pre+self.globals+['']+self.functions)+'\n'
     def function(self,name,params,result,body,main=False):
         f=_Function(self,name,params,result,main)
@@ -327,7 +323,11 @@ class _Function:
         if isinstance(x, ReadCmd):
             filename=self.strptr(x.filename.strip('"')); result_type='{i64, i64, ptr}'
             result_ptr=self.tmp(); self.emit(f'{result_ptr} = alloca {result_type}')
-            self.emit(f'call void @read_image(ptr sret({result_type}) align 8 {result_ptr}, ptr {filename})')
+            height_ptr=self.tmp(); width_ptr=self.tmp(); data_ptr=self.tmp()
+            self.emit(f'{height_ptr} = getelementptr {result_type}, ptr {result_ptr}, i64 0, i32 0')
+            self.emit(f'{width_ptr} = getelementptr {result_type}, ptr {result_ptr}, i64 0, i32 1')
+            self.emit(f'{data_ptr} = getelementptr {result_type}, ptr {result_ptr}, i64 0, i32 2')
+            self.emit(f'call void @read_image_parts(ptr {height_ptr}, ptr {width_ptr}, ptr {data_ptr}, ptr {filename})')
             value=self.tmp(); self.emit(f'{value} = load {result_type}, ptr {result_ptr}'); self.val[x.argument.name]=(result_type,value)
             # Image storage is allocated by jpl_alloc, so it participates in
             # ordinary JPL ownership and is released at function exit.

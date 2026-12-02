@@ -138,6 +138,22 @@ class LLVMBackendTests(unittest.TestCase):
                                     text=True, capture_output=True, check=True)
             self.assertEqual(output.stdout, "void\nvoid\n")
 
+    def test_image_write_uses_the_scalar_runtime_abi(self):
+        """Link the image writer, which is intentionally not struct-by-value."""
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "image.jpl"
+            source.write_text(
+                "read image \"input.png\" to input[h, w]\n"
+                "write image input to \"output.png\"\n", encoding="utf-8")
+            result = subprocess.run([sys.executable, str(ROOT / "src" / "compiler.py"),
+                                     "-c", "-k", str(source)], cwd=ROOT, text=True,
+                                    capture_output=True, check=True)
+            self.assertIn("Compilation succeeded", result.stdout)
+            ir = source.with_suffix(".ll").read_text(encoding="utf-8")
+            self.assertIn("@read_image_parts", ir)
+            self.assertIn("@write_image_parts", ir)
+            self.assertIn("define void @jpl_main(i64 %count, ptr %data)", ir)
+
 
 if __name__ == "__main__":
     unittest.main()
