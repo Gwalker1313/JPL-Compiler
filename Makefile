@@ -37,6 +37,15 @@ test7:
 	@echo "Running tests for HW7..."
 	make -C ./grader test-hw7 PART=all DIR=../
 
+testall:
+	@echo "Running tests from HW2-7..."
+	make -C ./grader test-hw2 PART=all DIR=../
+	make -C ./grader test-hw3 PART=all DIR=../
+	make -C ./grader test-hw4 PART=all DIR=../
+	make -C ./grader test-hw5 PART=all DIR=../
+	make -C ./grader test-hw6 PART=all DIR=../
+	make -C ./grader test-hw7 PART=all DIR=../
+
 clean:
 	@find . -type f -name '*.jpl' -print | while IFS= read -r source; do \
 		output=$${source%.jpl}; \
