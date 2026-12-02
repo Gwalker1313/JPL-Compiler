@@ -70,7 +70,7 @@ entry:
                            'declare void @jpl_gpu_release(ptr)',
                            'declare void @jpl_gpu_shutdown()']
                           if self.gpu_enabled else [])
-        pre=[f'target triple = "{self.target_triple}"',*structs,'declare void @fail_assertion(ptr)','declare ptr @jpl_alloc(i64)','declare void @jpl_retain(ptr)','declare void @jpl_release(ptr)',*gpu_declarations,'declare void @show(ptr, ptr)','declare void @print(ptr)','declare double @get_time()','declare void @print_time(double)','declare void @read_image(ptr sret({i64, i64, ptr}) align 8, ptr)','declare void @write_image({i64, i64, ptr}, ptr)',*(f'declare double @{name}(double)' for name in math),'declare double @pow(double, double)','declare double @atan2(double, double)','declare i64 @to_int(double)','declare double @to_float(i64)','']
+        pre=[f'target triple = "{self.target_triple}"',*structs,'declare void @fail_assertion(ptr)','declare ptr @jpl_alloc(i64)','declare void @jpl_retain(ptr)','declare void @jpl_release(ptr)',*gpu_declarations,'declare void @show(ptr, ptr)','declare void @print(ptr)','declare double @get_time()','declare void @print_time(double)','declare void @read_image(ptr sret({i64, i64, ptr}) align 8, ptr)','declare void @write_image_parts(i64, i64, ptr, ptr)',*(f'declare double @{name}(double)' for name in math),'declare double @pow(double, double)','declare double @atan2(double, double)','declare i64 @to_int(double)','declare double @to_float(i64)','']
         return '\n'.join(pre+self.globals+['']+self.functions)+'\n'
     def function(self,name,params,result,body,main=False):
         f=_Function(self,name,params,result,main)
@@ -144,6 +144,27 @@ class _Function:
         self.owned_arrays.append((name, data, gpu))
     def borrowed_array_expr(self, x):
         return isinstance(x, (VarExpr, DotExpr, ArrayIndexExpr))
+    def array_contains_array(self, typ):
+        """Whether releasing the outer buffer would require recursive cleanup."""
+        if isinstance(typ, ArrayType): return True
+        if isinstance(typ, StructType):
+            return any(self.array_contains_array(field_type)
+                       for _, field_type in self.b.structs[typ.name])
+        return False
+    def release_temporary_array(self, expr, typ, value):
+        """Drop a non-escaping, flat temporary passed as a call argument.
+
+        Functions retain an array when returning an aliased parameter, so it
+        is safe for the caller to release an argument after the call.  Nested
+        aggregate destruction is not represented by jpl_release yet, hence
+        deliberately leave those aggregates under their existing arena owner.
+        """
+        if (isinstance(expr.type, ArrayType) and
+                not self.borrowed_array_expr(expr) and
+                not self.array_contains_array(expr.type.element_type)):
+            self.emit(f'call void @jpl_release(ptr {self.array_data(typ, value)})')
+            if self.b.gpu_enabled:
+                self.emit(f'call void @jpl_gpu_release(ptr {self.array_data(typ, value)})')
     def fail_guard(self,cond,message):
         ok=self.block('ok'); bad=self.block('fail'); self.emit(f'br i1 {cond}, label %{ok}, label %{bad}'); self.lines.append(bad+':'); self.emit(f'call void @fail_assertion(ptr {self.strptr(message)})'); self.emit('unreachable'); self.lines.append(ok+':'); return ok
     def current_block(self):
@@ -290,8 +311,13 @@ class _Function:
         if isinstance(x,CallExpr):
             args=[self.expr(a) for a in x.args]; t=self.b.typ(x.type)
             call=f'call {t} @{x.function_name}({", ".join(a+" "+v for a,v in args)})'
-            if t == 'void': self.emit(call); return t,None
-            r=self.tmp(); self.emit(f'{r} = {call}'); return t,r
+            if t == 'void':
+                self.emit(call)
+                for expr, value in zip(x.args, args): self.release_temporary_array(expr, *value)
+                return t,None
+            r=self.tmp(); self.emit(f'{r} = {call}')
+            for expr, value in zip(x.args, args): self.release_temporary_array(expr, *value)
+            return t,r
         raise LLVMBackendError(f'unsupported CPU expression: {type(x).__name__}')
     def stmt(self,x):
         if isinstance(x, StructCmd):
@@ -303,12 +329,22 @@ class _Function:
             result_ptr=self.tmp(); self.emit(f'{result_ptr} = alloca {result_type}')
             self.emit(f'call void @read_image(ptr sret({result_type}) align 8 {result_ptr}, ptr {filename})')
             value=self.tmp(); self.emit(f'{value} = load {result_type}, ptr {result_ptr}'); self.val[x.argument.name]=(result_type,value)
+            # Image storage is allocated by jpl_alloc, so it participates in
+            # ordinary JPL ownership and is released at function exit.
+            self.bind_owned_array(x.argument.name, result_type, value, False)
             if isinstance(x.argument, ArrayLValue):
                 for index,name in enumerate(x.argument.dims):
                     dimension=self.tmp(); self.emit(f'{dimension} = extractvalue {{i64, i64, ptr}} {value}, {index}'); self.val[name]=('i64',dimension)
             return
         if isinstance(x, WriteCmd):
-            typ,value=self.expr(x.expr); filename=self.strptr(x.filename.strip('"')); self.emit(f'call void @write_image({typ} {value}, ptr {filename})'); return
+            typ,value=self.expr(x.expr); filename=self.strptr(x.filename.strip('"'))
+            height=self.tmp(); width=self.tmp(); data=self.tmp()
+            self.emit(f'{height} = extractvalue {typ} {value}, 0')
+            self.emit(f'{width} = extractvalue {typ} {value}, 1')
+            self.emit(f'{data} = extractvalue {typ} {value}, 2')
+            # Avoid a target-specific C aggregate-by-value ABI boundary.
+            self.emit(f'call void @write_image_parts(i64 {height}, i64 {width}, ptr {data}, ptr {filename})')
+            return
         if isinstance(x, TimeCmd):
             before=self.tmp(); self.emit(f'{before} = call double @get_time()'); self.stmt(x.command); after=self.tmp(); self.emit(f'{after} = call double @get_time()'); elapsed=self.tmp(); self.emit(f'{elapsed} = fsub double {after}, {before}'); self.emit(f'call void @print_time(double {elapsed})'); return
         if isinstance(x,(LetCmd,LetStmt)):

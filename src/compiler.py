@@ -50,10 +50,13 @@ def llvm_tool(name):
     raise FileNotFoundError(f"cannot find {name}; add LLVM's bin directory to PATH")
 
 def runtime_library():
-    """Return a native runtime archive, rebuilding it after `make clean` if needed."""
+    """Return an up-to-date native runtime archive.
+
+    The archive is part of the generated program's ABI.  Always invoke its
+    incremental build rule so an existing archive cannot hide runtime changes
+    introduced by a pull.
+    """
     legacy_runtime = Path("runtime/runtime.a")
-    if legacy_runtime.exists():
-        return str(legacy_runtime)
 
     if platform.system() == "Darwin":
         # The supplied runtime Makefile builds an x86-64 archive matching the
@@ -182,7 +185,11 @@ def main():
         ir_path.write_text(llvm_ir, encoding="utf-8")
         clang = os.environ.get("CC", "clang")
         command = [llvm_as, str(ir_path), "-o", str(bitcode_path)]
-        lower = [llc, f"-mtriple={target_triple}"]
+        # The LLVM IR is deliberately straightforward and benefits greatly
+        # from LLVM's inlining, scalar-replacement, and loop optimizations.
+        # Keep debug artifacts controlled by -k, but make normal executables
+        # production-quality rather than llc's unoptimized default.
+        lower = [llc, f"-mtriple={target_triple}", "-O3"]
         # Modern Linux distributions link executables as PIE by default.  The
         # LLVM object and the static runtime must therefore be PIC as well.
         if platform.system() == "Linux":
